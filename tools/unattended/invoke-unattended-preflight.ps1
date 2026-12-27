@@ -111,11 +111,11 @@ $runtimeProperty = Get-ItemProperty `
     -ErrorAction SilentlyContinue
 $activeRuntime = if ($runtimeProperty) { $runtimeProperty.ActiveRuntime } else { '' }
 $runtimeProfile = Get-XrRuntimeProfile -Runtime $activeRuntime
-# Only the Virtual Desktop path has a Quest behind it. Under SteamVR the
-# headset is on its own link and there is nothing for ADB to talk to, so the
-# transport, the proximity override and the power dump are all skipped rather
-# than failed.
-$questExpected = $runtimeProfile -ne 'SteamVR'
+# Only the Virtual Desktop path has a Quest behind it. Under SteamVR and Pimax
+# the headset is on its own link and there is nothing for ADB to talk to, so
+# the transport, the proximity override and the power dump are all skipped
+# rather than failed.
+$questExpected = $runtimeProfile -notin @('SteamVR', 'Pimax')
 
 # Flags from an earlier run change what the next one measures, and an
 # interrupted or bugchecked run leaves them behind. Checked before the
@@ -150,18 +150,24 @@ if ($Mode -eq 'Ready') {
         -Allowed (@($PersistentModFlags) + @($deployedFlags)) -Expected $AllowFlags
 }
 
-$adb = Get-AdbPath
+# A PC with a Pimax headset need not have adb installed at all, so that path
+# does not look for it and does not ask what is plugged in.
+$adb = if ($runtimeProfile -eq 'Pimax') { $null } else { Get-AdbPath }
 . (Join-Path $repoRoot 'tools/quest/resolve-quest-transport.ps1')
 # Already decided at the top; repeated because the device-inventory test runs
 # this section on its own.
 if ($RunXrSmoke) { $Mode = 'Ready' }
-$authorizedDevices = @(
-    & $adb devices |
-        ForEach-Object {
-            if ($_ -match '^([^\s]+)\s+device(?:\s|$)') { $Matches[1] }
-        }
-)
-$deviceQueryExitCode = $LASTEXITCODE
+$authorizedDevices = @()
+$deviceQueryExitCode = $null
+if ($adb) {
+    $authorizedDevices = @(
+        & $adb devices |
+            ForEach-Object {
+                if ($_ -match '^([^\s]+)\s+device(?:\s|$)') { $Matches[1] }
+            }
+    )
+    $deviceQueryExitCode = $LASTEXITCODE
+}
 if ($deviceQueryExitCode -ne 0 -and $Mode -eq 'Ready' -and $questExpected) {
     throw 'Failed to query authorized ADB devices'
 }
@@ -169,8 +175,8 @@ $device = $null
 $questModel = $null
 $physicalQuestCount = $null
 $duplicateTransports = $false
-$deviceSelection = 'device_query_failed'
-if ($deviceQueryExitCode -eq 0) {
+$deviceSelection = if ($adb) { 'device_query_failed' } else { 'not_queried' }
+if ($adb -and $deviceQueryExitCode -eq 0) {
     $questTransportSelection = Resolve-QuestTransport -Adb $adb -AuthorizedTransports $authorizedDevices
     $deviceSelection = $questTransportSelection.Status
     $device = $questTransportSelection.Device
@@ -206,10 +212,12 @@ if ($questExpected -and $deviceSelection -eq 'selected') {
 
 $vdProcesses = @(Get-Process 'VirtualDesktop.Streamer' -ErrorAction SilentlyContinue)
 $steamVrProcesses = @(Get-Process vrserver -ErrorAction SilentlyContinue)
+$pimaxProcesses = @(Get-Process pi_server -ErrorAction SilentlyContinue)
 if ($Mode -eq 'Ready') {
     Assert-XrReadiness -StreamerCount $vdProcesses.Count -Runtime $activeRuntime `
         -PowerLines $powerLines -PowerExitCode $powerExitCode `
-        -SteamVrServerCount $steamVrProcesses.Count
+        -SteamVrServerCount $steamVrProcesses.Count `
+        -PimaxServerCount $pimaxProcesses.Count
 }
 
 # The Quest's controller radio, read from its own log. On 18 September 2026 a
@@ -286,7 +294,7 @@ if ($Mode -eq 'Ready') {
     $resultLine = $smokeOutput | Where-Object { $_ -match '^result=' } |
         Select-Object -Last 1
     $stateLines = @($smokeOutput | Where-Object {
-        $_ -match '^openxr\.(runtime_name|recommended_size|session_state|frames|submitted_frames|not_rendered_frames|submit_hz|lifecycle|extension\.XR_(EXT_frame_synthesis|FB_space_warp))='
+        $_ -match '^openxr\.(runtime_name|recommended_size|view_fov|view_geometry|session_state|frames|submitted_frames|not_rendered_frames|submit_hz|lifecycle|extension\.XR_(EXT_frame_synthesis|FB_space_warp))[= ]'
     })
     $xrSmoke = [ordered]@{
         exit_code = $smokeExitCode
@@ -323,6 +331,7 @@ $report = [ordered]@{
     runtime = [ordered]@{
         virtual_desktop_streamer_processes = $vdProcesses.Count
         steamvr_server_processes = $steamVrProcesses.Count
+        pimax_server_processes = $pimaxProcesses.Count
         active_openxr_runtime = $activeRuntime
         openxr_runtime_profile = $runtimeProfile
         quest_expected = $questExpected

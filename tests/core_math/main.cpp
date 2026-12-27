@@ -35,6 +35,21 @@ int main() {
     const auto yaw_90 = from_axis_angle({0.0F, 1.0F, 0.0F}, kPi * 0.5F);
     expect_vec(rotate(yaw_90, {0.0F, 0.0F, -1.0F}), {-1.0F, 0.0F, 0.0F},
                "yaw rotation");
+    const Quaternion level{};
+    expect_near(angle_between(level, level), 0.0F, 1.0e-7F,
+                "angle between equal orientations");
+    expect_near(angle_between(level, yaw_90), kPi * 0.5F, 1.0e-5F,
+                "angle between orientations");
+    // The double cover: q and -q are one orientation.
+    expect_near(angle_between(yaw_90, {-yaw_90.x, -yaw_90.y, -yaw_90.z,
+                                       -yaw_90.w}),
+                0.0F, 1.0e-6F, "angle between double-cover quaternions");
+    const auto hundredth_degree = kPi / 18000.0F;
+    expect_near(
+        angle_between(yaw_90,
+                      multiply(yaw_90, from_axis_angle({1.0F, 0.0F, 0.0F},
+                                                       hundredth_degree))),
+        hundredth_degree, hundredth_degree * 0.01F, "small angle resolved");
 
     expect_vec(openxr_to_darktide(Vec3{0.0F, 0.0F, -1.0F}),
                {0.0F, 1.0F, 0.0F}, "OpenXR forward to Darktide");

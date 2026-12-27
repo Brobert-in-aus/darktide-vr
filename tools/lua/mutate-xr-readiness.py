@@ -52,6 +52,22 @@ MUTATIONS = [
      "        return",
      "        return"),
 
+    ('Pimax is waved through without checking that pi_server is alive',
+     "        if ($PimaxServerCount -lt 1) {\n"
+     "            throw ('Pimax is the active OpenXR runtime but pi_server is not ' +\n"
+     "                   'running. Start the Pimax software with the headset connected.')\n"
+     "        }\n"
+     "        return",
+     "        return"),
+
+    ('a running SteamVR excuses a stopped Pimax service',
+     '        if ($PimaxServerCount -lt 1) {',
+     '        if ($PimaxServerCount -lt 1 -and $SteamVrServerCount -lt 1) {'),
+
+    ('Pimax is held to the Virtual Desktop checks',
+     "        'piopenxr_64.json' { return 'Pimax' }",
+     "        'piopenxr_64.json' { return 'VDXR' }"),
+
     ('an unknown runtime is treated as Virtual Desktop',
      "        default { return 'unsupported' }",
      "        default { return 'VDXR' }"),
@@ -169,10 +185,12 @@ LEGITIMATE = [
         ("    switch ((Split-Path $Runtime -Leaf).ToLowerInvariant()) {\n"
          "        'virtualdesktop-openxr.json' { return 'VDXR' }\n"
          "        'steamxr_win64.json' { return 'SteamVR' }\n"
+         "        'piopenxr_64.json' { return 'Pimax' }\n"
          "        default { return 'unsupported' }\n"
          "    }",
          "    $known = @{ 'virtualdesktop-openxr.json' = 'VDXR'\n"
-         "                'steamxr_win64.json' = 'SteamVR' }\n"
+         "                'steamxr_win64.json' = 'SteamVR'\n"
+         "                'piopenxr_64.json' = 'Pimax' }\n"
          "    $leaf = (Split-Path $Runtime -Leaf).ToLowerInvariant()\n"
          "    if ($known.ContainsKey($leaf)) { return $known[$leaf] }\n"
          "    return 'unsupported'"),

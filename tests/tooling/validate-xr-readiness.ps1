@@ -1,10 +1,11 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../tools/unattended/xr-readiness.ps1')
-# Both manifests exist for the fixtures; nothing else does.
+# The three manifests exist for the fixtures; nothing else does.
 function Test-Path {
     param($LiteralPath, $PathType)
     return $LiteralPath -in @('C:\fixture\virtualdesktop-openxr.json',
-                              'C:\fixture\steamxr_win64.json')
+                              'C:\fixture\steamxr_win64.json',
+                              'C:\fixture\PiOpenXR_64.json')
 }
 
 # Which runtime the machine is pointed at is decided by the manifest's name,
@@ -17,6 +18,16 @@ if ((Get-XrRuntimeProfile -Runtime 'C:\x\steamxr_win64.json') -ne 'SteamVR') {
 }
 if ((Get-XrRuntimeProfile -Runtime 'C:\x\STEAMXR_WIN64.JSON') -ne 'SteamVR') {
     throw 'the manifest name is compared case-insensitively by the loader'
+}
+foreach ($pimaxManifest in @('C:\Program Files\Pimax\Runtime\PiOpenXR_64.json',
+                             'C:\x\piopenxr_64.json', 'C:\x\PIOPENXR_64.JSON')) {
+    if ((Get-XrRuntimeProfile -Runtime $pimaxManifest) -ne 'Pimax') {
+        throw "Pimax manifest not recognised: $pimaxManifest"
+    }
+}
+# The 32-bit manifest sits beside it and cannot serve a 64-bit viewer.
+if ((Get-XrRuntimeProfile -Runtime 'C:\x\PiOpenXR_32.json') -ne 'unsupported') {
+    throw 'the 32-bit Pimax manifest must not read as supported'
 }
 if ((Get-XrRuntimeProfile -Runtime '') -ne 'none') { throw 'empty runtime' }
 if ((Get-XrRuntimeProfile -Runtime 'C:\x\oculus_openxr_64.json') -ne 'unsupported') {
@@ -90,6 +101,50 @@ $leaked = $false
 try { Assert-XrReadiness @vdxrWithSteamRunning } catch { $leaked = $true }
 if (-not $leaked) {
     throw 'a VDXR session passed with no Streamer because SteamVR was running'
+}
+
+# Pimax. Like SteamVR there is no Streamer, no ADB and no proximity override;
+# what is required is the Pimax manifest and a live pi_server. The splat leaves
+# every Quest and Steam fact at its worst, so none of them can be needed.
+$pimax = @{
+    StreamerCount = 0; Runtime = 'C:\fixture\PiOpenXR_64.json'
+    PowerLines = @(); PowerExitCode = 1
+    SteamVrServerCount = 0; PimaxServerCount = 1
+}
+Assert-XrReadiness @pimax
+foreach ($change in @(
+    @{ PimaxServerCount = 0 },
+    @{ Runtime = 'C:\fixture\missing\PiOpenXR_64.json' },
+    @{ Runtime = 'C:\fixture\other.json' }
+)) {
+    $candidate = $pimax.Clone()
+    foreach ($key in $change.Keys) { $candidate[$key] = $change[$key] }
+    $rejected = $false
+    try { Assert-XrReadiness @candidate } catch { $rejected = $true }
+    if (-not $rejected) { throw "Readiness accepted an invalid Pimax fixture: $($change.Keys)" }
+}
+# No leak: each profile is judged on its own server only. Everything another
+# profile could want is ready here, and the one thing this one needs is not.
+$everythingReady = @{
+    StreamerCount = 1
+    PowerLines = @('mWakefulness=Awake', 'mHoldingDisplaySuspendBlocker=true')
+    PowerExitCode = 0
+    SteamVrServerCount = 1; PimaxServerCount = 1
+}
+foreach ($case in @(
+    @{ Runtime = 'C:\fixture\PiOpenXR_64.json'; Missing = 'PimaxServerCount'; Names = 'pi_server' },
+    @{ Runtime = 'C:\fixture\steamxr_win64.json'; Missing = 'SteamVrServerCount'; Names = 'vrserver' },
+    @{ Runtime = 'C:\fixture\virtualdesktop-openxr.json'; Missing = 'StreamerCount'; Names = 'Streamer' }
+)) {
+    $candidate = $everythingReady.Clone()
+    $candidate.Runtime = $case.Runtime
+    Assert-XrReadiness @candidate
+    $candidate[$case.Missing] = 0
+    $message = ''
+    try { Assert-XrReadiness @candidate } catch { $message = $_.Exception.Message }
+    if ($message -notlike "*$($case.Names)*") {
+        throw "$($case.Runtime) without $($case.Missing) was not refused for it: '$message'"
+    }
 }
 
 # Request flags that outlived the run that set them. Every flag the runner
@@ -299,4 +354,4 @@ if (-not (Assert-ControllerLinkHealth -Health $bad -Mode 'Ready' -AllowDegradedL
   throw 'the override still reports what it allowed'
 }
 
-Write-Output 'xr_readiness=pass cases=34 controller_link=19'
+Write-Output 'xr_readiness=pass cases=48 controller_link=19'

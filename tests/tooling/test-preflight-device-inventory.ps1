@@ -3,11 +3,18 @@ Set-StrictMode -Version Latest
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $path = Join-Path $PSScriptRoot '../../tools/unattended/invoke-unattended-preflight.ps1'
 $source = Get-Content -LiteralPath $path -Raw
-$first = $source.IndexOf('$adb = Get-AdbPath')
+$first = $source.IndexOf('$adb = if (')
 $last = $source.IndexOf('$vdProcesses =', $first)
 if ($first -lt 0 -or $last -lt $first) { throw 'Preflight device section not found.' }
+$questRuleLine = [regex]::Match($source, '(?m)^\$questExpected = .*?$')
+if (-not $questRuleLine.Success) { throw 'Preflight Quest rule not found.' }
+$questRule = [scriptblock]::Create($questRuleLine.Value)
 $selection = [scriptblock]::Create($source.Substring($first, $last - $first))
-function Get-AdbPath { 'Invoke-FixtureAdb' }
+function Get-AdbPath {
+    $script:adbLookups++
+    if ($runtimeProfile -eq 'Pimax') { throw 'adb is not installed on this fixture.' }
+    'Invoke-FixtureAdb'
+}
 function Invoke-FixtureAdb {
     $global:LASTEXITCODE = 0
     if ($args[0] -eq 'devices') {
@@ -63,7 +70,12 @@ foreach ($case in @(
     @{count=2;mode='Ready';status='ambiguous';queries=0;steamvr=$true},
     @{count=1;mode='Ready';status='selected';queries=0;steamvr=$true},
     @{count=1;mode='Ready';status='device_query_failed';queries=0;steamvr=$true;device_fail=$true},
-    @{count=1;mode='Ready';status='not_quest';queries=0;steamvr=$true;model='Phone'}
+    @{count=1;mode='Ready';status='not_quest';queries=0;steamvr=$true;model='Phone'},
+    # Pimax: adb is not installed, so it must not even be looked for, and a
+    # Quest that happens to be plugged in is not asked about.
+    @{count=0;mode='Ready';status='not_queried';queries=0;pimax=$true},
+    @{count=1;mode='Ready';status='not_queried';queries=0;pimax=$true},
+    @{count=0;mode='Inventory';status='not_queried';queries=0;pimax=$true}
 )) {
     $script:fixtureCount=$case.count
     $script:fixtureModel=if ($case.ContainsKey('model')) { $case.model } else { 'Quest Fixture' }
@@ -75,7 +87,10 @@ foreach ($case in @(
     $script:badBroadcast=$case.ContainsKey('broadcast_bad')
     $script:broadcasts=0; $script:modelQueries=0; $script:powerQueries=0; $script:identityQueries=0
     $Mode=$case.mode; $RunXrSmoke=$case.ContainsKey('smoke'); $SkipProximityApply=$false
-    $questExpected=-not $case.ContainsKey('steamvr')
+    $runtimeProfile=if ($case.ContainsKey('pimax')) { 'Pimax' } elseif ($case.ContainsKey('steamvr')) { 'SteamVR' } else { 'VDXR' }
+    # The preflight's own rule, not a copy of it.
+    . $questRule
+    $script:adbLookups=0
     $rejected=$false
     try { . $selection } catch { $rejected=$true }
     if ($rejected -ne $case.ContainsKey('reject')) { throw "Unexpected selection result: $($case | ConvertTo-Json -Compress)" }
@@ -90,7 +105,10 @@ foreach ($case in @(
             throw "Ready broadcast count $($script:broadcasts), expected $expectedReadyBroadcasts"
         }
         if (-not $questExpected -and ($proximityApplied -or $script:powerQueries)) {
-            throw 'A SteamVR session reached for the Quest.'
+            throw "A $runtimeProfile session reached for the Quest."
+        }
+        if ($runtimeProfile -eq 'Pimax' -and ($script:adbLookups -or $script:modelQueries -or $authorizedDevices.Count)) {
+            throw 'A Pimax session looked for adb.'
         }
     }
     if (($case.count -eq 0 -or $script:failDeviceQuery) -and $script:modelQueries) { throw 'Missing/failed inventory queried a device.' }
@@ -135,4 +153,4 @@ foreach ($identitySpec in @(
         throw 'Rejected identity leaked a selected device.'
     }
 }
-Write-Output 'preflight_device_inventory=pass cases=29 proven_aliases no_ambiguous_selection no_inventory_mutation strict_ready'
+Write-Output 'preflight_device_inventory=pass cases=32 proven_aliases no_ambiguous_selection no_inventory_mutation strict_ready'
