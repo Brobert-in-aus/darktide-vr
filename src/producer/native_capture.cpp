@@ -1243,7 +1243,10 @@ std::atomic<UINT> camera_input_height{2160};
 std::atomic<bool> swapchain_render_extent_enabled{};
 // Engine-facing extent stays per-eye; only DXGI allocation uses packed width.
 std::atomic<UINT> swapchain_present_width{1920};
+// The swapchain whose buffers the engine's wrapper fetches, seen in GetBuffer.
 std::atomic<std::uintptr_t> engine_wrapped_swapchain{};
+// An explicit flag file asks for the packed present as a diagnostic.
+std::atomic<bool> present_packing_forced{};
 // Decided at each resize; undecided until the first one at the eye extent.
 enum class PresentLayout { undecided, one_eye, packed };
 std::atomic<PresentLayout> present_layout{PresentLayout::undecided};
@@ -3029,6 +3032,9 @@ void initialize_streamline_probe(void* present_target,
       flag_directory + L"..\\darktidevr_streamline_stereo_swapchain_probe.flag";
   streamline_stereo_swapchain_probe_requested.store(
       play_default_flag(stereo_swapchain_flag_path, true),
+      std::memory_order_release);
+  present_packing_forced.store(
+      play_default_flag(stereo_swapchain_flag_path, false),
       std::memory_order_release);
   const auto stereo_stage_flag_path =
       flag_directory + L"..\\darktidevr_streamline_stereo_stage_probe.flag";
@@ -11542,47 +11548,40 @@ bool engine_backbuffer_wrapper(const void* caller) {
       L"amd_fidelityfx_framegeneration_dx12.dll") == 0;
 }
 
-void note_engine_backbuffer_wrapper(const IDXGISwapChain* swapchain,
-                                    const void* caller) {
-  if (streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) &&
-      engine_backbuffer_wrapper(caller)) {
-    engine_wrapped_swapchain.store(reinterpret_cast<std::uintptr_t>(swapchain),
-                                   std::memory_order_release);
-  }
-}
-
 bool engine_eye_backbuffer_caller(const void* caller) {
   return streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) &&
       swapchain_render_extent_enabled.load(std::memory_order_acquire) &&
       engine_backbuffer_wrapper(caller);
 }
 
-// The engine creates the FidelityFX wrapper only for some settings. Otherwise
-// it reaches DXGI through Streamline alone, nothing hides a packed width from
-// it, and the present stays one eye wide. A resize is rare enough for a stack
-// walk, which also sees past other DXGI hooks such as the Steam overlay's.
+// Packing needs two things. The engine's wrapper must fetch this swapchain's
+// buffers, because that call is where it is handed a private eye-sized one; the
+// wrapper's DLL describing the swapchain or being on the stack proves nothing.
+// And generated stereo, the only user of a packed present, must be able to run.
+// Anything else leaves the present one eye wide. The stack is only logged.
 UINT swapchain_resize_width(const IDXGISwapChain* swapchain) {
   const bool requested =
       streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire);
-  bool isolated = requested &&
-      engine_wrapped_swapchain.load(std::memory_order_acquire) ==
-          reinterpret_cast<std::uintptr_t>(swapchain);
-  if (requested && !isolated) {
-    std::array<void*, 32> frames{};
-    const auto count = CaptureStackBackTrace(
-        0, static_cast<DWORD>(frames.size()), frames.data(), nullptr);
-    isolated = std::any_of(frames.begin(), frames.begin() + count,
-                           engine_backbuffer_wrapper);
-  }
+  const bool fetched = engine_wrapped_swapchain.load(std::memory_order_acquire) ==
+      reinterpret_cast<std::uintptr_t>(swapchain);
+  const bool forced = present_packing_forced.load(std::memory_order_acquire);
+  const bool generated = darktidevr::producer::generated_stereo_enabled();
+  const bool packed = requested && fetched && (forced || generated);
+  std::array<void*, 32> frames{};
+  const auto count = CaptureStackBackTrace(
+      0, static_cast<DWORD>(frames.size()), frames.data(), nullptr);
+  const bool on_stack = std::any_of(frames.begin(), frames.begin() + count,
+                                    engine_backbuffer_wrapper);
   const auto width = darktidevr::core::streamline_resize_width(
-      camera_input_width.load(std::memory_order_relaxed), requested, isolated);
+      camera_input_width.load(std::memory_order_relaxed), requested, packed);
   swapchain_present_width.store(width, std::memory_order_relaxed);
-  present_layout.store(requested && isolated ? PresentLayout::packed
-                                             : PresentLayout::one_eye,
+  present_layout.store(packed ? PresentLayout::packed : PresentLayout::one_eye,
                        std::memory_order_release);
   write_streamline_probe_log(
-      "PRESENT_PACKING\trequested=%u\tengine_isolated=%u\tpresent_width=%u\r\n",
-      requested ? 1U : 0U, isolated ? 1U : 0U, width);
+      "PRESENT_PACKING\trequested=%u\twrapper_getbuffer=%u\tgenerated_stereo=%u"
+      "\tforced=%u\tpacked=%u\tpresent_width=%u\twrapper_on_stack_unused=%u\r\n",
+      requested ? 1U : 0U, fetched ? 1U : 0U, generated ? 1U : 0U,
+      forced ? 1U : 0U, packed ? 1U : 0U, width, on_stack ? 1U : 0U);
   return width;
 }
 
@@ -11600,7 +11599,6 @@ bool engine_eye_backbuffer_extent(UINT width, UINT height) {
 HRESULT STDMETHODCALLTYPE swapchain_get_buffer_hook(IDXGISwapChain* swapchain,
                                                     UINT index, REFIID iid, void** object) {
   const auto result = original_swapchain_get_buffer(swapchain, index, iid, object);
-  note_engine_backbuffer_wrapper(swapchain, _ReturnAddress());
   if (SUCCEEDED(result) && object && *object &&
       streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire)) {
     ComPtr<ID3D12Resource> resource;
@@ -11608,6 +11606,10 @@ HRESULT STDMETHODCALLTYPE swapchain_get_buffer_hook(IDXGISwapChain* swapchain,
       const auto description = resource->GetDesc();
       log_swapchain_extent_query("GetBuffer", _ReturnAddress(), swapchain,
                                 index, description.Width, description.Height);
+      if (engine_backbuffer_wrapper(_ReturnAddress())) {
+        engine_wrapped_swapchain.store(reinterpret_cast<std::uintptr_t>(swapchain),
+                                       std::memory_order_release);
+      }
       if (description.Width <= UINT_MAX && engine_eye_backbuffer_caller(_ReturnAddress()) &&
           engine_eye_backbuffer_extent(static_cast<UINT>(description.Width), description.Height)) {
         ComPtr<ID3D12Device> device;
@@ -11645,7 +11647,6 @@ HRESULT STDMETHODCALLTYPE swapchain_get_buffer_hook(IDXGISwapChain* swapchain,
 HRESULT STDMETHODCALLTYPE swapchain_get_desc_hook(IDXGISwapChain* swapchain,
                                                   DXGI_SWAP_CHAIN_DESC* description) {
   const auto result = original_swapchain_get_desc(swapchain, description);
-  note_engine_backbuffer_wrapper(swapchain, _ReturnAddress());
   if (SUCCEEDED(result) && description) {
     log_swapchain_extent_query("GetDesc", _ReturnAddress(), swapchain, UINT_MAX,
                               description->BufferDesc.Width, description->BufferDesc.Height);
@@ -11661,7 +11662,10 @@ HRESULT STDMETHODCALLTYPE swapchain_get_desc_hook(IDXGISwapChain* swapchain,
 HRESULT STDMETHODCALLTYPE swapchain_get_desc1_hook(IDXGISwapChain1* swapchain,
                                                    DXGI_SWAP_CHAIN_DESC1* description) {
   const auto result = original_swapchain_get_desc1(swapchain, description);
-  note_engine_backbuffer_wrapper(swapchain, _ReturnAddress());
+  if (SUCCEEDED(result) && description) {
+    log_swapchain_extent_query("GetDesc1", _ReturnAddress(), swapchain, UINT_MAX,
+                              description->Width, description->Height);
+  }
   if (SUCCEEDED(result) && description && engine_eye_backbuffer_caller(_ReturnAddress()) &&
       engine_eye_backbuffer_extent(description->Width, description->Height)) {
     description->Width = camera_input_width.load(std::memory_order_relaxed);
@@ -17367,7 +17371,8 @@ extern "C" __declspec(dllexport) int dtvr_set_swapchain_render_extent(
       width, height, extent.present_width, extent.height);
   write_streamline_probe_log(
       "STEREO_RENDER_EXTENT\tengine=%ux%u\tpresent=%ux%u\tisolated_window_extent=1\r\n",
-      extent.eye_width, extent.height, extent.present_width, extent.height);
+      extent.eye_width, extent.height,
+      swapchain_present_width.load(std::memory_order_relaxed), extent.height);
   return 0;
 }
 extern "C" __declspec(dllexport) int dtvr_enable_boundary_census() {

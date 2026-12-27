@@ -23,17 +23,56 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
-// Darktide 1.14 reaches DXGI through Streamline alone unless its FidelityFX
-// swapchain wrapper is on. A packed width is then visible to the engine, which
-// lit only the left half of each eye. Both callers resize one real swapchain.
-void check_present_packing(ID3D12Device* device,
-                           int (*set_render_extent)(unsigned long long,
-                                                    unsigned int),
-                           const wchar_t* wrapper_path) {
+// Loads and installs a private copy, so its flag files are the test's own.
+int install_copy(const std::filesystem::path& library, const wchar_t* name,
+                 const wchar_t* flag_name, const char* flag, HMODULE* loaded) {
+  const auto root = std::filesystem::temp_directory_path() /
+      (L"darktidevr-native-capture-" + std::to_wstring(GetCurrentProcessId())) /
+      name;
+  std::filesystem::create_directories(root / L"bin");
+  const auto copy = root / L"bin" / library.filename();
+  std::filesystem::copy_file(library, copy,
+      std::filesystem::copy_options::overwrite_existing);
+  if (flag) std::ofstream(root / flag_name) << flag;
+  const auto module = LoadLibraryW(copy.c_str());
+  const auto install = module ? reinterpret_cast<int (*)()>(
+                                    GetProcAddress(module, "dtvr_install"))
+                              : nullptr;
+  if (!install) throw std::runtime_error("Could not load the isolated DLL");
+  if (loaded) *loaded = module;
+  return install();
+}
+
+// The engine must never see a packed width. It is hidden only in a GetBuffer
+// call from its FidelityFX wrapper, and only generated stereo needs it. The
+// forced mode has the flag file that stands in for generated stereo.
+void check_present_packing(const std::filesystem::path& library,
+                           const wchar_t* wrapper_path, bool forced) {
+  HMODULE module{};
+  if (install_copy(library, forced ? L"forced" : L"default",
+                   L"darktidevr_streamline_stereo_swapchain_probe.flag",
+                   forced ? "enabled" : nullptr, &module) != 0) {
+    throw std::runtime_error("The packing test could not install the hooks");
+  }
+  const auto set_render_extent =
+      reinterpret_cast<int (*)(unsigned long long, unsigned int)>(
+          GetProcAddress(module, "dtvr_set_swapchain_render_extent"));
+  const auto wrapper = LoadLibraryW(wrapper_path);
+  if (!set_render_extent || !wrapper) {
+    throw std::runtime_error("Could not load the packing test modules");
+  }
+  const auto wrapped_resize =
+      reinterpret_cast<HRESULT (*)(IDXGISwapChain*, UINT, UINT)>(
+          GetProcAddress(wrapper, "fixture_resize_buffers"));
+  const auto wrapped_describe = reinterpret_cast<HRESULT (*)(IDXGISwapChain1*)>(
+      GetProcAddress(wrapper, "fixture_describe"));
+  const auto wrapped_buffer_width = reinterpret_cast<UINT (*)(IDXGISwapChain*)>(
+      GetProcAddress(wrapper, "fixture_buffer_width"));
   const auto window =
       CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 640, 640, nullptr,
                       nullptr, GetModuleHandleW(nullptr), nullptr);
   D3D12_COMMAND_QUEUE_DESC queue_description{};
+  ComPtr<ID3D12Device> device;
   ComPtr<ID3D12CommandQueue> queue;
   ComPtr<IDXGIFactory4> factory;
   ComPtr<IDXGISwapChain1> swapchain;
@@ -44,7 +83,9 @@ void check_present_packing(ID3D12Device* device,
   description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   description.BufferCount = 2;
   description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-  if (!window ||
+  if (!wrapped_resize || !wrapped_describe || !wrapped_buffer_width || !window ||
+      FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0,
+                               IID_PPV_ARGS(&device))) ||
       FAILED(device->CreateCommandQueue(&queue_description,
                                         IID_PPV_ARGS(&queue))) ||
       FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
@@ -52,28 +93,38 @@ void check_present_packing(ID3D12Device* device,
                                              nullptr, nullptr, &swapchain))) {
     throw std::runtime_error("Could not create the packing test swapchain");
   }
-  const auto width = [&] {
+  const auto expect_width = [&](HRESULT result, UINT expected, const char* what) {
     DXGI_SWAP_CHAIN_DESC1 current{};
-    return SUCCEEDED(swapchain->GetDesc1(&current)) ? current.Width : 0U;
+    if (FAILED(result) || FAILED(swapchain->GetDesc1(&current)) ||
+        current.Width != expected) {
+      std::cerr << "resize result=0x" << std::hex << result << std::dec
+                << " width=" << current.Width << '\n';
+      throw std::runtime_error(what);
+    }
   };
-  if (set_render_extent(1000, 800) != 0 ||
-      FAILED(swapchain->ResizeBuffers(0, 1000, 800, DXGI_FORMAT_UNKNOWN, 0)) ||
-      width() != 1000) {
-    throw std::runtime_error(
-        "A present the engine reads back must stay one eye wide");
+  if (set_render_extent(1000, 800) != 0) {
+    throw std::runtime_error("Could not set the render extent");
   }
-  const auto wrapper = LoadLibraryW(wrapper_path);
-  const auto wrapped_resize =
-      wrapper ? reinterpret_cast<HRESULT (*)(IDXGISwapChain*, UINT, UINT)>(
-                    GetProcAddress(wrapper, "fixture_resize_buffers"))
-              : nullptr;
-  const auto wrapped_result =
-      wrapped_resize ? wrapped_resize(swapchain.Get(), 1000, 800) : E_NOINTERFACE;
-  if (FAILED(wrapped_result) || width() != 2000) {
-    std::cerr << "wrapped resize result=0x" << std::hex << wrapped_result
-              << std::dec << " width=" << width() << '\n';
-    throw std::runtime_error(
-        "A resize through the engine's wrapper must still pack both eyes");
+  expect_width(swapchain->ResizeBuffers(0, 1000, 800, DXGI_FORMAT_UNKNOWN, 0),
+               1000, "A present the engine reads back must stay one eye wide");
+  // In the live game the wrapper's DLL was found without a single GetBuffer.
+  if (FAILED(wrapped_describe(swapchain.Get()))) {
+    throw std::runtime_error("The wrapper fixture could not describe");
+  }
+  expect_width(wrapped_resize(swapchain.Get(), 1000, 800), 1000,
+               "A wrapper that never fetches a buffer hides nothing");
+  if (wrapped_buffer_width(swapchain.Get()) != 1000) {
+    throw std::runtime_error("The wrapper fixture could not fetch a buffer");
+  }
+  if (forced) {
+    expect_width(wrapped_resize(swapchain.Get(), 1000, 800), 2000,
+                 "A wrapper that fetches buffers must still pack both eyes");
+    if (wrapped_buffer_width(swapchain.Get()) != 1000) {
+      throw std::runtime_error("The engine must receive an eye-sized buffer");
+    }
+  } else {
+    expect_width(wrapped_resize(swapchain.Get(), 1000, 800), 1000,
+                 "Without generated stereo the present must stay one eye wide");
   }
   if (set_render_extent(0, 0) != 0) {
     throw std::runtime_error("Could not restore the render extent");
@@ -86,21 +137,9 @@ void check_present_packing(ID3D12Device* device,
 // for nothing, so a driver the generated path does not know must not stop the
 // remaining hooks. The first case shows the strict contract still holds.
 void check_idle_ngx_flag(const std::filesystem::path& library) {
-  const auto root = std::filesystem::temp_directory_path() /
-      (L"darktidevr-idle-ngx-" + std::to_wstring(GetCurrentProcessId()));
   const auto installs = [&](const wchar_t* name, const char* flag) {
-    const auto bin = root / name / L"bin";
-    std::filesystem::create_directories(bin);
-    const auto copy = bin / library.filename();
-    std::filesystem::copy_file(library, copy,
-        std::filesystem::copy_options::overwrite_existing);
-    std::ofstream(root / name / L"darktidevr_ngx_output_probe.flag") << flag;
-    const auto module = LoadLibraryW(copy.c_str());
-    const auto install = module ? reinterpret_cast<int (*)()>(
-                                      GetProcAddress(module, "dtvr_install"))
-                                : nullptr;
-    if (!install) throw std::runtime_error("Could not load the isolated DLL");
-    return install();
+    return install_copy(library, name, L"darktidevr_ngx_output_probe.flag", flag,
+                        nullptr);
   };
   if (installs(L"strict", "[probe]\ngenerated_stereo=1\n") == 0) {
     throw std::runtime_error("A requested probe must require its NGX runtime");
@@ -115,12 +154,18 @@ void check_idle_ngx_flag(const std::filesystem::path& library) {
 int wmain(int argc, wchar_t** argv) {
   try {
     darktidevr::tests::isolate_transports();
-    if (argc != 2 && argc != 3) {
+    if (argc < 2 || argc > 4) {
       throw std::invalid_argument("Expected native capture DLL path");
     }
     if (argc == 3 && std::wstring_view(argv[2]) == L"--idle-ngx-flag") {
       check_idle_ngx_flag(argv[1]);
       std::cout << "native_capture.idle_ngx_flag=pass\n";
+      return 0;
+    }
+    if (argc == 4) {
+      check_present_packing(argv[1], argv[3],
+                            std::wstring_view(argv[2]) == L"--packing-forced");
+      std::cout << "native_capture.present_packing=pass\n";
       return 0;
     }
     const auto module = LoadLibraryW(argv[1]);
@@ -724,9 +769,6 @@ int wmain(int argc, wchar_t** argv) {
     upload_buffer.Reset();
     if (!registry->records_locked().empty()) {
       throw std::runtime_error("Destroyed buffers must leave no registry records");
-    }
-    if (argc > 2) {
-      check_present_packing(device.Get(), set_render_extent, argv[2]);
     }
     unsigned long long stage_values[6]{};
     if (take_gpu_stage_profile(-1, stage_values) != 1 ||

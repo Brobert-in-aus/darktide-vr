@@ -1,8 +1,8 @@
 # Native original-frame ring candidate
 
 Since the packed-present fix the ring is built without a flag. It publishes when
-the present is one eye wide, which is the case whenever the game's FidelityFX
-swapchain wrapper is absent. `enabled=0` turns it off. The first publisher keeps
+the present is one eye wide: when generated stereo cannot run, or the FidelityFX
+swapchain wrapper fetches no buffers. `enabled=0` turns it off. The first publisher keeps
 the shared names, so a change of Frame Generation needs a game restart. The text
 below describes the original opt-in trial.
 

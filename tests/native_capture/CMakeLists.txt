@@ -128,8 +128,15 @@ if(BUILD_TESTING)
   set_tests_properties(diagnostic_append_log PROPERTIES TIMEOUT 30 LABELS "native;offline")
   add_test(NAME native_capture_hooks
     COMMAND darktidevr-native-capture-tests
-      $<TARGET_FILE:darktidevr_native_capture>
-      $<TARGET_FILE:darktidevr_engine_wrapper_fixture>)
+      $<TARGET_FILE:darktidevr_native_capture>)
+  foreach(mode forced default)
+    add_test(NAME native_capture_packing_${mode}
+      COMMAND darktidevr-native-capture-tests
+        $<TARGET_FILE:darktidevr_native_capture> --packing-${mode}
+        $<TARGET_FILE:darktidevr_engine_wrapper_fixture>)
+    set_tests_properties(native_capture_packing_${mode} PROPERTIES
+      TIMEOUT 60 LABELS "native;d3d12;present;offline")
+  endforeach()
   add_test(NAME native_capture_idle_ngx_flag
     COMMAND darktidevr-native-capture-tests
       $<TARGET_FILE:darktidevr_native_capture> --idle-ngx-flag)
@@ -139,7 +146,8 @@ if(BUILD_TESTING)
     LABELS "phase1;d3d12;native")
   # The producer's probe logs have fixed names. A process that finds one held
   # by another leaves its probes off, so each test gets its own directory.
-  foreach(test native_capture_hooks native_capture_idle_ngx_flag)
+  foreach(test native_capture_hooks native_capture_idle_ngx_flag
+          native_capture_packing_forced native_capture_packing_default)
     set(test_temporary "${CMAKE_CURRENT_BINARY_DIR}/temporary/${test}")
     file(MAKE_DIRECTORY "${test_temporary}")
     set_tests_properties(${test} PROPERTIES
