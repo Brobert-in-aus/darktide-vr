@@ -55,7 +55,9 @@ ctest --test-dir build/windows-vs2022 -C Release -j 12
   manifest and a live `vrserver`; there is no Streamer, no ADB and no proximity
   override on that path, so the transport, the override and the power dump are
   skipped and the bounded XR smoke is what proves a headset is really there and
-  rendering. Any other runtime is refused. Do not commit device identifiers.
+  rendering. **Pimax** (`PiOpenXR_64.json`) requires its manifest and a live
+  `pi_server`, skips the same Quest steps, and relies on the same smoke. Any
+  other runtime is refused. Do not commit device identifiers.
   VDXR requirements: [live XR on Quest](docs/LIVE-XR-QUEST.md).
 - Recheck readiness after a disconnect, runtime/streamer change, headset sleep,
   or before a new unattended session. An unchanged live session need not repeat

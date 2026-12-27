@@ -145,6 +145,8 @@ Any Lua change also needs `lua_source_compile`, `lua_source_invariants`,
   (`src/xr/main.cpp:5928-6140`; Index menu is left trackpad force, :6105).
   `docs/USER-GUIDE.md` still says other controllers get select and menu only;
   the code contradicts it.
-- **Headsets.** Our target is a Pimax Dream Air with Index controllers. Pimax
-  support is in progress: read `tools/unattended/xr-readiness.ps1` and
-  `src/xr/main.cpp` for the current state.
+- **Parallel displays only.** The game renders both eyes from one head
+  orientation, taken from the left eye, so a runtime that reports canted views
+  makes the right eye wrong. The XR smoke prints `openxr.view_geometry
+  cant_deg=`; it must be 0. Pimax Dream Air measured 0 on 27 December 2026,
+  with "Parallel projection is enabled" in Pimax's own client log.
