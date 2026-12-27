@@ -79,7 +79,8 @@ void write_ppm(const std::filesystem::path& path,
                std::uint32_t width, std::uint32_t height) {
   void* mapped{};
   const auto byte_count =
-      static_cast<SIZE_T>(footprint.Footprint.RowPitch) * height;
+      static_cast<SIZE_T>(footprint.Footprint.RowPitch) * (height - 1) +
+          static_cast<SIZE_T>(width) * 4;
   const D3D12_RANGE read_range{0, byte_count};
   check(readback->Map(0, &read_range, &mapped),
         "ID3D12Resource::Map(shared eye readback)");
