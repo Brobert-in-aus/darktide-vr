@@ -4,6 +4,25 @@ All notable user-facing changes to Darktide VR. Versions follow
 `major.minor.patch` with a pre-release suffix while the mod is in alpha; the
 runtime package records the exact source revision alongside the version.
 
+## Unreleased
+
+### Added
+
+- **Recentre the view with controllers**: hold both thumbstick clicks for one
+  second without pushing the sticks, in menus, in the calibration and in play.
+  The "Recentre view" key (Z) now works with controllers too, and moved to
+  Movement and turning. Your character keeps facing the same way.
+- The calibration has a "Recenter view" button.
+
+### Fixed
+
+- The view no longer starts turned away when the headset was not worn while
+  the game started: it recentres when you put the headset on, and again when
+  you put it back on after it went to sleep.
+- The calibration recentres before it measures your arms, says plainly which
+  hand goes where, and no longer saves a result with the hands on the wrong
+  sides. If your hands were on the wrong sides before, calibrate again.
+
 ## 0.3.0-alpha.3 (26 November 2026)
 
 Since 0.3.0-alpha.2. A hotfix for the game's 23 October update, which

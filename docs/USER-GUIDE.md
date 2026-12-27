@@ -90,8 +90,18 @@ update from us.
   it at least 1280x720 for readable text there. Fullscreen is switched off
   at every start while VR mode is on.
 - On the character-select screen the **VR calibration** opens by itself the
-  first time. Stand or sit as you will play, follow the two poses (arms out
-  in a T, then arms at your sides) and save. Your official character height
+  first time. Stand or sit as you will play, face the panel and choose how
+  you play. Then two poses:
+  1. Stretch your left arm out to the left and your right arm out to the
+     right, straight and at shoulder height: left hand (L) to the left box,
+     right hand (R) to the right box. The boxes are a guide, not a target to
+     hit exactly. Keep looking at the panel, release both triggers, then pull
+     both. The view recentres, then your arms are measured; hold still.
+  2. Let your arms hang at your sides, release both triggers, then pull both.
+
+  If your hands show on the wrong sides, face the panel and press "Recenter
+  view" there. Hands that are still crossed are not saved; the panel says so
+  and asks again. The result saves by itself. Your official character height
   is set from it, and a character you create or pick later is brought to
   that height when you select it (the creation slider does not stick).
   Repeat the calibration any time from the same screen's button or with
@@ -129,6 +139,14 @@ set has changed; the settings have only moved to where they belong.
   blitz, clicking the left stick sprints, clicking the right stick tags,
   right stick up switches weapon and right stick down interacts and
   reloads. Tutorial and HUD prompts show these badges.
+- Recentre the view: hold both thumbstick clicks for one second without
+  pushing the sticks, or press the "Recentre view" key (default Z, in
+  Movement and turning). It works in menus, in the calibration and in play;
+  where you are and the way you face become the centre, and your character
+  keeps facing the same way. Putting the headset on, or back on after the
+  headset went to sleep, recentres by itself. Closing a headset menu over the
+  game does not. A recentre in the headset's own software may not reach the
+  game on every headset (Pimax); use the ones above.
 - Firing follows the right hand. Aim stabilisation and the crosshair size are
   adjustable. "Cancel weapon sway (%)" removes the game's artificial weapon
   sway from your shots (0, the default, keeps it), so only your own hands'
@@ -160,7 +178,7 @@ Options, Darktide VR, Experimental features, "Keyboard and mouse in VR".
   past its edge the view turns. Turning your head carries the reticle with
   it. Vertical mouse movement stops at the deadzone edge unless
   "Horizontal mouselook only" is turned off.
-- "Recentre view" (default Z) faces the view where you aim from where you
+- "Recentre view" (default Z, in Movement and turning) faces the view where you aim from where you
   sit now.
 - "Disable controllers" (on by default) ignores the controllers; turned
   off, controllers and keyboard and mouse work together.
