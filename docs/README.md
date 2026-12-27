@@ -40,7 +40,7 @@ anything with a date in its name as history unless a current note links to it.
 - Engine safety: [shadow atlas capture contract](SHADOW-ATLAS-CAPTURE-CONTRACT.md),
   [stereo shadow reuse contract](STEREO-SHADOW-REUSE-CONTRACT.md),
   [cluster list initialization contract](CLUSTER-LIST-INITIALIZATION-CONTRACT.md)
-- Input and gameplay: [stock melee input contract](STOCK-MELEE-INPUT-CONTRACT.md),
+- Input and gameplay: [synthetic input and its lock](SYNTHETIC-INPUT.md), [stock melee input contract](STOCK-MELEE-INPUT-CONTRACT.md),
   [tracked melee design](TRACKED-MELEE-DESIGN.md), [two-handing](VR-TWO-HANDING-ADS.md),
   [roomscale collider follow](ROOMSCALE-COLLIDER-FOLLOW.md),
   [Psykhanium online rules](PSYKHANIUM-ONLINE-RULES.md),

@@ -90,7 +90,7 @@ active locals per chunk. `turning` is the smallest complete example: settings in
 | Area | Modules |
 | --- | --- |
 | Options and text | `data` options menu; `localization` strings; `options_layout` menu height |
-| Startup and session | `native_startup` flag files; `viewer` viewer process; `session_control` scripted quit; `visual_settings` disables blur, DoF, lens effects; `gameplay_context` where VR input and aim are allowed |
+| Startup and session | `native_startup` flag files; `viewer` viewer process; `session_control` scripted quit; `visual_settings` disables blur, DoF, lens effects; `gameplay_context` where VR input and aim are allowed; `synthetic_lock` keeps test input in a private range |
 | Cameras and render | `projection_math` eye projections; `eye_targets` opt-in per-eye outputs; `frame_profile` Lua cost per section; `render_world_census` opt-in world counts |
 | HUD and world markers | `hud_panel` floating HUD; `marker_world` markers on world planes; `marker_atlas` offscreen marker cells; `marker_gui` per-marker GUI; `marker_metrics` opt-in geometry log; `marker_plane` marker plane geometry; `crosshair_feedback` charge and hit pieces |
 | Diegetic displays | `hand_overlay` see-through panels at the hands; `ammo_readout` ammo by the gun; `wrist_display` health bars; `holster_counts` holster labels; `teammate_status` over teammates; `weapon_charge_display` charge bars at weapon; `scanner_holo` auspex hologram placement |
@@ -120,6 +120,7 @@ Any Lua change also needs `lua_source_compile`, `lua_source_invariants`,
 | Camera, projection, eye placement | `update_stereo`, `_projection_math.lua` | viewer's submitted field of view, reticle, HUD width | `projection_math`, `tracked_eye_anchor`, `eye_anchor_offset`, `stereo_camera_coherence` |
 | Eye render passes | `darktidevr.lua:3940`, `:15024` | frame cost, DLSS history | Lua gates, then a worn check |
 | Shared-memory format | `src/core/shared_*` | suffix, DLL and viewer rebuild | `*_transport`, `shared_head_pose`, `shared_eye_surfaces` |
+| Synthetic (test) input, a new reader of head, hands or menu pointer | [SYNTHETIC-INPUT.md](SYNTHETIC-INPUT.md); read through `presentation.synthetic_lock` | every automated run | `synthetic_lock`, `gameplay_context`, `native_capture_hooks` |
 | New `dtvr_*` export | `native_capture.cpp`, `ffi.cdef` in `darktidevr.lua` | DLL and mod deploy together | `native_capture_hooks`, `lua_source_compile` |
 | Aim and weapons | `_controller_aim.lua`, `_gun_aim.lua`, `_gun_sights.lua`, `_online_rules.lua` | server authority (below) | `ranged_aim`, `gun_aim`, `gun_sights`, `online_rules`, `online_reticle` |
 | HUD, markers, hand displays | `_hud_panel.lua`, `_marker_world.lua`, `_marker_atlas.lua`, `_hand_overlay.lua` | both eyes must agree | `hud_panel`, `hud_options`, `marker_world`, `marker_atlas`, `hand_overlay` |
