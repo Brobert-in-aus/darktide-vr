@@ -16,6 +16,7 @@
 #include "producer/render_api_cpu_profile.h"
 #include "producer/resource_name_match.h"
 #include "producer/enhanced_barrier_interest.h"
+#include "producer/cluster_light_raster.h"
 #include "producer/command_recording_snapshot.h"
 #include "producer/shader_pair_snapshot.h"
 #include "producer/resource_handle_trace.h"
@@ -835,10 +836,6 @@ std::atomic<bool> cluster_trace_saw_flat_presentation{};
 constexpr std::uint64_t kClusterGridComputeShader = 0x356241c9944b66e7ULL;
 constexpr std::uint64_t kClusterListWriterComputeShader =
     0x68d5ef81edcce164ULL;
-constexpr std::uint64_t kClusterLightRasterVertexShader =
-    0x5c6cd369626f261aULL;
-constexpr std::uint64_t kClusterLightRasterPixelShader =
-    0xbe559cb63c32aa02ULL;
 std::atomic<std::uintptr_t> cluster_linked_list_resource{};
 std::atomic<std::uint64_t> cluster_linked_list_learned_frame{};
 std::atomic<std::uint64_t> cluster_generic_dispatch_log_count{};
@@ -1117,6 +1114,7 @@ struct PsoMetadata {
   std::uint64_t pixel_shader{};
   std::uint64_t compute_shader{};
   std::uint64_t cached_blob{};
+  std::uintptr_t root_signature{};
   bool billboard_shader{};
   UINT billboard_register{UINT_MAX};
   UINT render_target_count{};
@@ -4489,16 +4487,19 @@ void dump_cluster_compute_shader_if_target(
   CloseHandle(shader_file);
 }
 
+// Any pixel shader paired with the raster vertex shader is dumped, known or
+// not: a game update can recompile one stage and leave the other alone.
 void dump_cluster_graphics_shaders_if_target(
     const D3D12_SHADER_BYTECODE& vertex_shader,
     const D3D12_SHADER_BYTECODE& pixel_shader) {
   if (cluster_trace_log == INVALID_HANDLE_VALUE ||
-      hash_bytecode(vertex_shader) != kClusterLightRasterVertexShader ||
-      hash_bytecode(pixel_shader) != kClusterLightRasterPixelShader) {
+      hash_bytecode(vertex_shader) !=
+          darktidevr::producer::kClusterLightRasterVertexShader) {
     return;
   }
-  const auto pair_hash = mix_u64(kClusterLightRasterVertexShader,
-                                 kClusterLightRasterPixelShader);
+  const auto vertex_hash = hash_bytecode(vertex_shader);
+  const auto pixel_hash = hash_bytecode(pixel_shader);
+  const auto pair_hash = mix_u64(vertex_hash, pixel_hash);
   std::scoped_lock lock(vertex_shader_dump_mutex);
   if (!dumped_cluster_graphics_shader_pairs.insert(pair_hash).second) {
     return;
@@ -4526,8 +4527,15 @@ void dump_cluster_graphics_shaders_if_target(
               static_cast<DWORD>(bytecode.BytecodeLength), &written, nullptr);
     CloseHandle(file);
   };
-  write_shader(L"vs", kClusterLightRasterVertexShader, vertex_shader);
-  write_shader(L"ps", kClusterLightRasterPixelShader, pixel_shader);
+  write_shader(L"vs", vertex_hash, vertex_shader);
+  write_shader(L"ps", pixel_hash, pixel_shader);
+  write_cluster_trace_log(
+      "CLUSTER_RASTER_PSO\tvs=%016llx\tps=%016llx\tknown=%u\r\n",
+      static_cast<unsigned long long>(vertex_hash),
+      static_cast<unsigned long long>(pixel_hash),
+      darktidevr::producer::is_cluster_light_raster(vertex_hash, pixel_hash)
+          ? 1u
+          : 0u);
 }
 
 // The shader dumps (vertex, billboard pixel, blended pixel) are diagnostics,
@@ -4959,6 +4967,8 @@ PsoMetadata inspect_pipeline_stream(
         ID3D12RootSignature* value{};
         read = read_stream_subobject(stream, description.SizeInBytes, offset,
                                      value);
+        metadata.root_signature =
+            read ? reinterpret_cast<std::uintptr_t>(value) : 0;
         break;
       }
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS:
@@ -5955,6 +5965,8 @@ HRESULT STDMETHODCALLTYPE create_graphics_pipeline_state_hook(
     metadata.billboard_shader = billboard_register.has_value();
     metadata.billboard_register = billboard_register.value_or(UINT_MAX);
     metadata.pixel_shader = hash_bytecode(description->PS);
+    metadata.root_signature =
+        reinterpret_cast<std::uintptr_t>(description->pRootSignature);
     metadata.render_target_count = description->NumRenderTargets;
     metadata.render_target_format = description->NumRenderTargets > 0
                                         ? description->RTVFormats[0]
@@ -6118,6 +6130,8 @@ HRESULT STDMETHODCALLTYPE load_graphics_pipeline_hook(
     metadata.billboard_shader = billboard_register.has_value();
     metadata.billboard_register = billboard_register.value_or(UINT_MAX);
     metadata.pixel_shader = hash_bytecode(description->PS);
+    metadata.root_signature =
+        reinterpret_cast<std::uintptr_t>(description->pRootSignature);
     metadata.render_target_count = description->NumRenderTargets;
     metadata.render_target_format = description->NumRenderTargets > 0
                                         ? description->RTVFormats[0]
@@ -7611,7 +7625,9 @@ void log_cluster_light_raster_bindings(
       }
     }
 
-    if ((root == 0 || root == 2) && trace.graphics_cbvs[root] != 0) {
+    if ((root == trace.cluster_fov_roots[0] ||
+         root == trace.cluster_fov_roots[1]) &&
+        trace.graphics_cbvs[root] != 0) {
       constexpr std::size_t kRasterConstantBytes = 84;
       std::array<std::byte, kRasterConstantBytes> bytes{};
       const auto gpu_address = trace.graphics_cbvs[root];
@@ -7733,8 +7749,12 @@ void queue_cluster_light_visibility_fov_patches(
         !found->second.cluster_light_raster) {
       return;
     }
-    gpu_addresses = {found->second.graphics_cbvs[0],
-                     found->second.graphics_cbvs[2]};
+    const auto& cbvs = found->second.graphics_cbvs;
+    const auto& roots = found->second.cluster_fov_roots;
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+      // An unplaced root stays address 0 and is counted as root_missing.
+      if (roots[i] < cbvs.size()) gpu_addresses[i] = cbvs[roots[i]];
+    }
   }
   cluster_light_visibility_fix_target_draw_count.fetch_add(
       1, std::memory_order_relaxed);
@@ -8868,6 +8888,8 @@ void STDMETHODCALLTYPE set_pipeline_state_hook(
       focused) {
     bool metadata_missing{};
     bool cluster_light_raster{};
+    std::uint64_t cluster_pixel_shader{};
+    std::uintptr_t cluster_root_signature{};
     {
       std::scoped_lock lock(pso_mutex);
       const auto found = state
@@ -8877,8 +8899,22 @@ void STDMETHODCALLTYPE set_pipeline_state_hook(
       metadata_missing = state && found == pso_metadata.end();
       cluster_light_raster =
           found != pso_metadata.end() &&
-          found->second.vertex_shader == kClusterLightRasterVertexShader &&
-          found->second.pixel_shader == kClusterLightRasterPixelShader;
+          darktidevr::producer::is_cluster_light_raster(
+              found->second.vertex_shader, found->second.pixel_shader);
+      if (cluster_light_raster) {
+        cluster_pixel_shader = found->second.pixel_shader;
+        cluster_root_signature = found->second.root_signature;
+      }
+    }
+    auto cluster_fov_roots = darktidevr::producer::kNoClusterFovRoots;
+    if (cluster_light_raster) {
+      std::scoped_lock lock(root_signature_mutex);
+      const auto found = root_signature_metadata.find(cluster_root_signature);
+      const RootSignatureMetadata unknown{};
+      const auto& layout =
+          found != root_signature_metadata.end() ? found->second : unknown;
+      cluster_fov_roots = darktidevr::producer::cluster_fov_roots(
+          cluster_pixel_shader, layout.parameters, layout.parameter_count);
     }
     if (metadata_missing) {
       ComPtr<ID3DBlob> blob;
@@ -8896,6 +8932,7 @@ void STDMETHODCALLTYPE set_pipeline_state_hook(
     auto& trace = command_traces[commands];
     trace.pso = reinterpret_cast<std::uintptr_t>(state);
     trace.cluster_light_raster = cluster_light_raster;
+    trace.cluster_fov_roots = cluster_fov_roots;
     if (focused) {
       write_focused_log("phase=%d\tframe=%llu\tCL=%p\tPSO\tgen=%llu\tpso=%p\r\n",
                         focused_trace_phase.load(std::memory_order_relaxed),
@@ -14202,7 +14239,8 @@ int install_hooks(ID3D12Device* supplied_device = nullptr) {
                      reinterpret_cast<void**>(
                          &original_create_descriptor_heap)) != MH_OK) ||
       ((kInstallDiagnosticRenderHooks || kMenuLayerConsumerProbeEnabled ||
-        install_cluster_trace_hooks) &&
+        install_cluster_trace_hooks ||
+        install_cluster_light_visibility_fix_hooks) &&
        MH_CreateHook(device_vtable[16], &create_root_signature_hook,
                     reinterpret_cast<void**>(
                         &original_create_root_signature)) != MH_OK) ||
