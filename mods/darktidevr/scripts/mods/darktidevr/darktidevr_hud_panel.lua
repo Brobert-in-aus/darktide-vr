@@ -447,7 +447,8 @@ end
 
 local function destroy_editor_output()
     if state.editor_renderer then
-        UIRenderer.destroy(state.editor_renderer, state.editor_world)
+        -- true: 1.14 frees a renderer's GUIs only when asked to.
+        UIRenderer.destroy(state.editor_renderer, state.editor_world, true)
     end
     if state.editor_viewport then
         ScriptWorld.destroy_viewport(state.editor_world, state.editor_viewport_name)
@@ -665,12 +666,16 @@ local function destroy_resources()
                 state.resource_renderer.gui then
             pcall(Gui.destroy_material, state.resource_renderer.gui,
                 state.resource_renderer.render_target_material)
+            -- 1.14 destroys the material it still finds here.
+            state.resource_renderer.render_target_material = nil
         end
-        pcall(UIRenderer.destroy, state.resource_renderer,
+        -- 1.14 hands the target back to its caller; 1.13 destroys it.
+        local ok, target = pcall(UIRenderer.destroy, state.resource_renderer,
             state.render_world)
+        if ok and target then pcall(Renderer.destroy_resource, target) end
     end
     if state.queue_renderer and not state.borrowed_renderer then
-        pcall(UIRenderer.destroy, state.queue_renderer, state.render_world)
+        pcall(UIRenderer.destroy, state.queue_renderer, state.render_world, true)
     end
     if state.render_world and state.render_viewport_name then
         pcall(ScriptWorld.destroy_viewport, state.render_world,

@@ -16079,7 +16079,7 @@ mod:hook_require("scripts/ui/views/scanner_display_view/scanner_display_view", f
     mod:hook_safe(class, "_unlink_material", function(self)
         for unit in pairs(self._darktidevr_linked_3p or {}) do
             local material = display_material(unit)
-            if material then pcall(Material.set_texture, material, "source", nil) end
+            if material then pcall(Material.set_resource, material, "source", nil) end
         end
         self._darktidevr_linked_3p = nil
     end)
