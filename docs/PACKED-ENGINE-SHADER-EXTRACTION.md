@@ -103,3 +103,20 @@ After a future update, set `darktidevr_cluster_trace.flag`: every pixel shader
 paired with the raster vertex shader is written to
 `%TEMP%\darktidevr-cluster-shaders` and logged as `CLUSTER_RASTER_PSO`, with
 `known=0` for one the fix does not recognise.
+
+### Live result, 28 December: the hooks lose the command lists
+
+The pair and its root layout were confirmed in the hub (roots 0 and 2), but only
+10 draws were ever corrected: each command list was seen for its first recording
+and never again. The game ships Agility SDK 1.619.6. With that `D3D12Core.dll`,
+an offline probe shows a list's vtable is replaced at its first `Reset`: slots
+12-14, 20-25 and 29-45 (draws, dispatch, viewports, `SetPipelineState`, root
+arguments) then point into `nvwgf2umx.dll`. The system `D3D12Core` 26100.10068
+does not do this. `install_hooks` takes its addresses from a list that was never
+reset, so every hook on those slots is bypassed, not only this fix.
+
+Lua now widens only while `dtvr_cluster_light_visibility_fix_covered` reports a
+corrected pass for each eye requested. On 1.14 that stays false and the log shows
+`cluster_light_widening=false`. The cost is the defect the fix was for: a light
+whose volume lies outside one eye's cone but inside the other's can be missing
+in one eye.

@@ -853,6 +853,7 @@ std::atomic<std::uint64_t> cluster_light_visibility_fix_reject_count{};
 std::atomic<std::uint64_t> cluster_light_visibility_fix_target_draw_count{};
 std::atomic<std::uint64_t> cluster_light_visibility_fix_root_missing_count{};
 std::atomic<std::uint64_t> cluster_light_visibility_fix_resource_missing_count{};
+std::atomic<std::uint64_t> cluster_light_visibility_fix_pass_count{};
 struct ClusterConstantBufferCopy {
   ID3D12Resource* destination{};
   std::uint64_t destination_offset{};
@@ -7748,6 +7749,7 @@ void queue_cluster_light_visibility_fov_patches(
     return;
   }
   std::array<std::uint64_t, 2> gpu_addresses{};
+  bool new_pass{};
   {
     std::scoped_lock lock(trace_mutex);
     const auto found = command_traces.find(commands);
@@ -7761,6 +7763,12 @@ void queue_cluster_light_visibility_fov_patches(
       // An unplaced root stays address 0 and is counted as root_missing.
       if (roots[i] < cbvs.size()) gpu_addresses[i] = cbvs[roots[i]];
     }
+    new_pass = !found->second.cluster_pass_counted;
+    found->second.cluster_pass_counted = true;
+  }
+  if (new_pass) {
+    cluster_light_visibility_fix_pass_count.fetch_add(
+        1, std::memory_order_relaxed);
   }
   cluster_light_visibility_fix_target_draw_count.fetch_add(
       1, std::memory_order_relaxed);
@@ -17607,6 +17615,25 @@ dtvr_boundary_tag_reset_count() {
 }
 extern "C" __declspec(dllexport) int dtvr_boundary_last_capture_result() {
   return boundary_last_capture_result.load(std::memory_order_relaxed);
+}
+// Lua widens the light frustum only while this returns 1. A failure counted
+// anywhere on the way to the patch ends it at once.
+extern "C" __declspec(dllexport) int
+dtvr_cluster_light_visibility_fix_covered() {
+  if (!cluster_light_visibility_fix_active.load(std::memory_order_acquire)) {
+    return 0;
+  }
+  static std::mutex mutex;
+  static darktidevr::producer::ClusterFixCoverage coverage;
+  std::scoped_lock lock(mutex);
+  return coverage.sample(
+             boundary_arm_count.load(std::memory_order_relaxed),
+             cluster_light_visibility_fix_pass_count.load(
+                 std::memory_order_relaxed),
+             cluster_light_visibility_fix_reject_count.load(
+                 std::memory_order_relaxed))
+             ? 1
+             : 0;
 }
 extern "C" __declspec(dllexport) unsigned long long dtvr_ready_value() {
   std::scoped_lock lock(state_mutex);

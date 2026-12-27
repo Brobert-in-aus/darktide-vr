@@ -737,6 +737,7 @@ local function ensure_ui_native_hooks()
         int dtvr_lock_swapchain_client_extent(int enabled);
         int dtvr_set_render_projection(float vertical_fov_radians, float aspect_ratio);
         int dtvr_cluster_light_visibility_fix_active(void);
+        int dtvr_cluster_light_visibility_fix_covered(void);
         unsigned long long dtvr_cluster_light_visibility_fix_candidate_count(void);
         unsigned long long dtvr_cluster_light_visibility_fix_patch_count(void);
         unsigned long long dtvr_cluster_light_visibility_fix_reject_count(void);
@@ -4266,7 +4267,15 @@ local function apply_runtime_recentered_projection(primary, right)
         head_render_frusta[2], target_aspect_ratio
     )
     local visibility_scale = 1
-    if presentation.cluster_light_visibility_fix_active then
+    -- Only while the native side corrects every eye it renders: a widened
+    -- frame it misses shows hard-edged light tiles.
+    local widen = presentation.cluster_light_visibility_fix_active and
+        tonumber(ui_native_capture.dtvr_cluster_light_visibility_fix_covered()) == 1
+    if widen ~= presentation.cluster_light_widened then
+        presentation.cluster_light_widened = widen
+        mod:info("DARKTIDEVR_STEREO cluster_light_widening=%s", tostring(widen))
+    end
+    if widen then
         visibility_scale = presentation.projection_math.binocular_visibility_scale(left, right_eye)
     elseif presentation.eye_transform_probe_mode == "visibility_padding" then
         visibility_scale = 1.2

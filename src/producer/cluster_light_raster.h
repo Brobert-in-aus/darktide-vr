@@ -56,4 +56,41 @@ ClusterFovRoots cluster_fov_roots(std::uint64_t pixel_shader,
   return roots[0] == UINT_MAX || roots[1] == UINT_MAX ? kNoClusterFovRoots
                                                       : roots;
 }
+
+// Whether the correction reaches the frames being rendered. Lua may widen the
+// light frustum only while this holds: a widened eye whose raster constants
+// were not corrected shows hard-edged light tiles. Hooks being installed does
+// not answer it: a recompiled shader matches no draw, and with Agility SDK
+// 1.619 a command list calls the graphics driver directly after its first
+// Reset, past every hook taken from a fresh list. So count: one corrected
+// raster pass for each eye Lua asked for, over a window that forgives the few
+// still in flight. More passes than eyes is not understood, so not covered.
+class ClusterFixCoverage {
+ public:
+  static constexpr std::uint64_t kWindowEyes = 64;
+  static constexpr std::uint64_t kInFlight = 4;
+
+  bool sample(std::uint64_t eyes, std::uint64_t passes,
+              std::uint64_t rejects) {
+    const bool restarted = !started_ || eyes < eyes_ || passes < passes_ ||
+                           rejects != rejects_;
+    if (!restarted && eyes - eyes_ < kWindowEyes) return covered_;
+    const auto rendered = eyes - eyes_;
+    const auto corrected = passes - passes_;
+    covered_ = !restarted && corrected + kInFlight >= rendered &&
+               corrected <= rendered + kInFlight;
+    started_ = true;
+    eyes_ = eyes;
+    passes_ = passes;
+    rejects_ = rejects;
+    return covered_;
+  }
+
+ private:
+  bool started_{};
+  bool covered_{};
+  std::uint64_t eyes_{};
+  std::uint64_t passes_{};
+  std::uint64_t rejects_{};
+};
 }  // namespace darktidevr::producer
