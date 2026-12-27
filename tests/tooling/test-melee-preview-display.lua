@@ -165,7 +165,7 @@ blocked=true; api.update(); assert(not visible and draws==prior_draws and not ap
 -- registry. Verify the observer runs once, after stock, and preserves returns.
 local aim_path=arg[1]:gsub('darktidevr_melee_preview_display.lua$','darktidevr_controller_aim.lua')
 local file=assert(io.open(aim_path,'r')); local source=file:read('*all');file:close()
-local first=assert(source:find('    for _, entry in ipairs({\n        {"action_sweep", "start"},',1,true))
+local first=assert(source:find('    local ActionSweep = optional_class(',1,true))
 local last=assert(source:find('\n    function controller_aim.with_dominant_aim',first,true))
 local registry,events={},{}
 local stock_calls,observed,warning_count=0,0,0
@@ -174,11 +174,12 @@ local observer={on_action_start=function(self,settings,t)
     observed=observed+1;events[#events+1]='observer'
 end}
 local env={controller_aim={with_melee_aim=function(self,fn,...) return fn(self,...) end},
-    presentation={melee_preview=observer},require=function(path) return path end,
+    presentation={melee_preview=observer},optional_class=function(path) return path end,
     packed=function(...) return {n=select('#',...),...} end,
     mod={hook=function(_,class,method,fn)
         local key=class..'.'..method;assert(not registry[key],'Duplicate hook registration');registry[key]=fn
     end,warning=function() warning_count=warning_count+1 end}}
+env.hook_action=function(...) env.mod:hook(...) end
 setmetatable(env,{__index=_G})
 setfenv(assert(loadstring(source:sub(first,last-1))),env)()
 local function stock(self,settings,t,token)

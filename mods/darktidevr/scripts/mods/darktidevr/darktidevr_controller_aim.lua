@@ -471,9 +471,34 @@ function controller_aim.install(mod, presentation, state)
         return left_position, rotation, "support_origin_converged_aim"
     end
 
+    -- A weapon action's class, or nil when this game version has no such file:
+    -- the update that renames one weapon's file must not stop the whole mod
+    -- (1.14 did, and VR never started). The older path is the file's name
+    -- before a rename. Reported once, by name; the rest is installed.
+    local function optional_class(path, older_path)
+        local ok, class = pcall(require, path)
+        if ok and class then return class end
+        local reason = class
+        if older_path then
+            ok, class = pcall(require, older_path)
+            if ok and class then return class end
+        end
+        mod:error("DARKTIDEVR_WEAPON_AIM missing_class=%s hand aim is off for this action: %s",
+            path, tostring(reason):match("^[^\n]*"))
+        return nil
+    end
+    local function hook_action(class, method, callback)
+        if class then mod:hook(class, method, callback) end
+    end
+
+    -- ActionShoot's shot counter and fire configuration; 1.14 renamed it.
+    function controller_aim.shot_component(action)
+        return action._action_shoot_component or action._action_component
+    end
+
     function controller_aim.third_person_muzzle(action, prepared_shots)
         local fx_extension = action._fx_extension
-        local action_component = action._action_component
+        local action_component = controller_aim.shot_component(action)
         if not fx_extension or
                 type(fx_extension.vfx_spawner_unit_and_node) ~= "function" or
                 not action_component then
@@ -573,7 +598,7 @@ function controller_aim.install(mod, presentation, state)
     end
 
     function controller_aim.prepare_ranged_shot(func, action, ...)
-        local component = action._action_component
+        local component = controller_aim.shot_component(action)
         local before = component and component.num_shots_fired
         -- Supply the hand pose before stock recoil/sway/assist/spread and muzzle
         -- FX run. Stock code owns simultaneous grouping and writes the prepared
@@ -604,33 +629,43 @@ function controller_aim.install(mod, presentation, state)
     -- Stingray class() copies base members. Hook each concrete shooting class:
     -- replacing ActionShoot after derived classes exist cannot update their
     -- copied _prepare_shooting members. Load all classes before installing hooks.
-    local ranged_classes = {}
-    for _, name in ipairs({"action_shoot_hit_scan", "action_shoot_pellets",
-            "action_shoot_projectile", "action_flamer_gas", "action_flamer_gas_burst"}) do
-        ranged_classes[#ranged_classes + 1] = require(
-            "scripts/extension_systems/weapon/actions/" .. name)
-    end
-    for _, class in ipairs(ranged_classes) do
+    -- 1.14 put "shoot" into the two flame files' names.
+    local flamer_classes = {
+        optional_class("scripts/extension_systems/weapon/actions/action_shoot_flamer_gas",
+            "scripts/extension_systems/weapon/actions/action_flamer_gas"),
+        optional_class("scripts/extension_systems/weapon/actions/action_shoot_flamer_gas_burst",
+            "scripts/extension_systems/weapon/actions/action_flamer_gas_burst"),
+    }
+    -- The ranged evidence observes the same classes. A missing one leaves a
+    -- hole, so both lists are walked with pairs.
+    controller_aim.ranged_classes = {
+        optional_class("scripts/extension_systems/weapon/actions/action_shoot_hit_scan"),
+        optional_class("scripts/extension_systems/weapon/actions/action_shoot_pellets"),
+        optional_class("scripts/extension_systems/weapon/actions/action_shoot_projectile"),
+        flamer_classes[1],
+        flamer_classes[2],
+    }
+    for _, class in pairs(controller_aim.ranged_classes) do
         mod:hook(class, "_prepare_shooting", controller_aim.prepare_ranged_shot)
     end
-    for index = 4, 5 do
+    for _, class in pairs(flamer_classes) do
         -- Flame damage and suppression query the camera directly, independently
         -- of the prepared shot. Both must consume the same hand-authored pose.
         for _, method in ipairs({"_acquire_targets", "_acquire_suppressed_units"}) do
             -- Game 1.13 moved suppression out of the action into
             -- FlamerAction.suppress_targets, which takes the shot's own
             -- prepared rotation; the method is hooked only where it exists.
-            if ranged_classes[index][method] then
-                mod:hook(ranged_classes[index], method, function(func, self, ...)
+            if class[method] then
+                mod:hook(class, method, function(func, self, ...)
                     return controller_aim.with_ranged_pose(self, func, ...)
                 end)
             end
         end
     end
 
-    local ActionSpawnProjectile = require(
+    local ActionSpawnProjectile = optional_class(
         "scripts/extension_systems/weapon/actions/action_spawn_projectile")
-    mod:hook(
+    hook_action(
         ActionSpawnProjectile,
         "_spawn_projectile_unit",
         function(func, self, ...)
@@ -670,7 +705,7 @@ function controller_aim.install(mod, presentation, state)
             end
             return with_first_person_pose(self, position, rotation, func, ...)
         end)
-    mod:hook(
+    hook_action(
         ActionSpawnProjectile,
         "_fire_projectile",
         function(func, self, ...)
@@ -702,12 +737,12 @@ function controller_aim.install(mod, presentation, state)
         local position,rotation = controller_aim.target("dominant")
         return with_first_person_pose(action,position,rotation,func,...)
     end
-    local ActionWeaponThrow = require(
+    local ActionWeaponThrow = optional_class(
         "scripts/extension_systems/weapon/actions/action_weapon_throw")
     for _,method in ipairs({"_spawn_projectile_unit","_fire_projectile"}) do
         -- Stingray copies inherited methods into concrete classes; hooking only
         -- ActionSpawnProjectile can miss an already-created ActionWeaponThrow.
-        mod:hook(ActionWeaponThrow,method,function(func,self,...)
+        hook_action(ActionWeaponThrow,method,function(func,self,...)
             return controller_aim.with_weapon_throw_pose(self,func,...)
         end)
     end
@@ -762,14 +797,20 @@ function controller_aim.install(mod, presentation, state)
         return unpack(results, 2, results.n)
     end
 
+    local ActionSweep = optional_class(
+        "scripts/extension_systems/weapon/actions/action_sweep")
+    local ActionPush = optional_class(
+        "scripts/extension_systems/weapon/actions/action_push")
+    local ActionMeleeExplosive = optional_class(
+        "scripts/extension_systems/weapon/actions/action_melee_explosive")
     for _, entry in ipairs({
-        {"action_sweep", "start"},
-        {"action_sweep", "_update_sweep"},
-        {"action_push", "_push"},
-        {"action_melee_explosive", "_find_explosion_position_and_direction"},
+        {ActionSweep or false, "start"},
+        {ActionSweep or false, "_update_sweep"},
+        {ActionPush or false, "_push"},
+        {ActionMeleeExplosive or false, "_find_explosion_position_and_direction"},
     }) do
-        local observe_start = entry[1] == "action_sweep" and entry[2] == "start"
-        mod:hook(require("scripts/extension_systems/weapon/actions/" .. entry[1]),
+        local observe_start = entry[1] == ActionSweep and entry[2] == "start"
+        hook_action(entry[1],
             entry[2], function(func, self, ...)
                 if not observe_start then
                     return controller_aim.with_melee_aim(self, func, ...)
@@ -811,25 +852,25 @@ function controller_aim.install(mod, presentation, state)
         return with_first_person_pose(action, position, rotation, func, ...)
     end
 
-    local ChainLightningTargetingActionModule = require(
+    local ChainLightningTargetingActionModule = optional_class(
         "scripts/extension_systems/weapon/actions/modules/chain_lightning_targeting_action_module")
-    mod:hook(
+    hook_action(
         ChainLightningTargetingActionModule,
         "fixed_update",
         function(func, self, ...)
             return controller_aim.with_dominant_aim(self, func, ...)
         end)
-    local PsykerChainLightningSingleTargetingActionModule = require(
+    local PsykerChainLightningSingleTargetingActionModule = optional_class(
         "scripts/extension_systems/weapon/actions/modules/psyker_chain_lightning_single_targeting_action_module")
-    mod:hook(
+    hook_action(
         PsykerChainLightningSingleTargetingActionModule,
         "fixed_update",
         function(func, self, ...)
             return controller_aim.with_dominant_aim(self, func, ...)
         end)
-    local ActionChainLightning = require(
+    local ActionChainLightning = optional_class(
         "scripts/extension_systems/weapon/actions/action_chain_lightning")
-    mod:hook(
+    hook_action(
         ActionChainLightning,
         "_deal_damage",
         function(func, self, ...)

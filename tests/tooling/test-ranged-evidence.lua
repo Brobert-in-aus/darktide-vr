@@ -8,19 +8,29 @@ Vector3.length_squared=function(v) return Vector3.dot(v,v) end
 Vector3.normalize=function(v) local n=math.sqrt(Vector3.length_squared(v)); return Vector3(v[1]/n,v[2]/n,v[3]/n) end
 Quaternion={forward=function(rotation) return rotation end}
 local classes={}
-local base='scripts/extension_systems/weapon/actions/'
-for _,name in ipairs({'action_shoot_hit_scan','action_shoot_pellets','action_shoot_projectile','action_flamer_gas','action_flamer_gas_burst'}) do
-    local class={_shoot=function(self,position,rotation,power,charge,t)
+-- 1.14 passes (dt,t,position,rotation,power,charge,fire_config) to _shoot,
+-- returns the closest hit's distance first from process_hits, and renamed the
+-- shot component; "1.13" as the second argument uses the older shapes.
+local older=arg[2]=='1.13'
+local function shot(position,rotation,power,charge,t)
+    if older then return position,rotation,power,charge,t,{} end
+    return 1/60,t,position,rotation,power,charge,{}
+end
+for _,name in ipairs({'action_shoot_hit_scan','action_shoot_pellets','action_shoot_projectile','action_shoot_flamer_gas','action_shoot_flamer_gas_burst'}) do
+    local class={_shoot=function(self)
         self.stock_calls=self.stock_calls+1
         self._shot_result={data_valid=true,hit_minion=true}
         return nil,123
     end}
-    classes[name]=class; package.loaded[base..name]=class
+    classes[name]=class
 end
 Managers={state={game_session={}}}
 local logs,commands={},{}
 local endpoint=Vector3(0,.02,0)
-local hit_scan={process_hits=function() return endpoint,nil,false,nil,false,0,'surface',nil,99 end}
+local hit_scan={process_hits=function()
+    if older then return endpoint,nil,false,nil,true,0,'surface',nil,99 end
+    return .02,endpoint,nil,false,nil,true,0,'surface',nil,99
+end}
 package.loaded['scripts/utilities/attack/hit_scan']=hit_scan
 package.loaded['scripts/utilities/health']={is_damagable=function() return false end}
 package.loaded['scripts/utilities/attack/hit_zone']={get_name=function() return nil end}
@@ -45,13 +55,16 @@ local mod={info=function(_,format,...) logs[#logs+1]=string.format(format,...) e
         end
     end}
 local presentation={online_rules={simulation_aim_active=function(unit) return unit=='local' end},
-    controller_aim={cached_reticle_target=function() return {unbox=function() return Vector3(0,10,0) end} end,
+    controller_aim={ranged_classes={classes.action_shoot_hit_scan,classes.action_shoot_pellets,nil,
+            classes.action_shoot_flamer_gas,classes.action_shoot_flamer_gas_burst,classes.action_shoot_projectile},
+        shot_component=function(action) return action.fixture_component end,
+        cached_reticle_target=function() return {unbox=function() return Vector3(0,10,0) end} end,
         third_person_muzzle=function(_,count) assert(count==0); return Vector3(.3,0,0),Vector3(0,1,0) end}}
 local instance=Evidence.install(mod,presentation)
 local action={_player_unit='local',_is_server=true,_weapon_template={name='fixture_gun'},
-    _action_settings={kind='shoot_hit_scan'},_action_component={num_shots_fired=1},stock_calls=0}
+    _action_settings={kind='shoot_hit_scan'},fixture_component={num_shots_fired=1},stock_calls=0}
 for _,class in pairs(classes) do
-    local a,b=class._shoot(action,Vector3(0,0,0),Vector3(0,1,0),100,.5,12)
+    local a,b=class._shoot(action,shot(Vector3(0,0,0),Vector3(0,1,0),100,.5,12))
     assert(a==nil and b==123 and action._shot_result.hit_minion,'observer altered stock return/results')
 end
 -- Four detailed lines and then a compact one. The fifth line is the whole
@@ -64,30 +77,32 @@ assert(logs[5]:find('dispatches=5',1,true) and logs[5]:find('since_last=1',1,tru
 assert(not logs[5]:find('muzzle=',1,true),'past the cap it is the compact line, not the detailed one')
 assert(logs[1]:find('weapon=fixture_gun',1,true) and logs[1]:find('shot_vs_reticle_deg=0.000',1,true))
 assert(logs[1]:find('hit_minion=true',1,true))
+assert(logs[1]:find('time=12 charge=0.5 origin=0.0000,0.0000,0.0000 direction=0.0000,1.0000,0.0000',1,true),
+    'read another version\'s argument order: '..logs[1])
 assert(logs[1]:find('muzzle=0.3000,0.0000,0.0000',1,true))
 -- Bounded: thirty more shots inside the same window write nothing. An
 -- autogun holding the trigger must not write a line per round.
-for _=1,30 do instance.observe(action,Vector3(0,0,0),Vector3(0,1,0),100,.5,12) end
+for _=1,30 do instance.observe(action,shot(Vector3(0,0,0),Vector3(0,1,0),100,.5,12)) end
 assert(#logs==5,'the summary is throttled by time')
-instance.observe(action,Vector3(0,0,0),Vector3(0,1,0),100,.5,17.0001)
+instance.observe(action,shot(Vector3(0,0,0),Vector3(0,1,0),100,.5,17.0001))
 assert(#logs==6 and logs[6]:find('since_last=31',1,true),'the window reopens and counts what it missed')
 -- A time that is not a number falls back to counting. Written the other way
 -- round -- "unknown time, log anyway" -- it also STORED the unusable time, so
 -- one bad `t` disarmed the throttle for the rest of the session and every
 -- later shot logged (review, 18 September).
-for _=1,10 do instance.observe(action,Vector3(0,0,0),Vector3(0,1,0),100,.5,0/0) end
+for _=1,10 do instance.observe(action,shot(Vector3(0,0,0),Vector3(0,1,0),100,.5,0/0)) end
 assert(#logs==6,'an unusable time logged instead of counting')
-for _=1,10 do instance.observe(action,Vector3(0,0,0),Vector3(0,1,0),100,.5,0/0) end
+for _=1,10 do instance.observe(action,shot(Vector3(0,0,0),Vector3(0,1,0),100,.5,0/0)) end
 assert(#logs==7,'the count throttle still reports, once')
 action._player_unit='remote'; instance.observe(action); assert(#logs==7)
 action._player_unit='local'; action._unit_data_extension={is_resimulating=true}
 instance.observe(action); assert(#logs==7)
 action._unit_data_extension.is_resimulating=false
-Managers.state.game_session={}; instance.observe(action,Vector3(0,0,0),Vector3(1,0,0),100,.5,12)
+Managers.state.game_session={}; instance.observe(action,shot(Vector3(0,0,0),Vector3(1,0,0),100,.5,12))
 assert(#logs==8 and logs[8]:find('shot_vs_reticle_deg=90.000',1,true),'visit did not reset or angular evidence changed')
 presentation.controller_aim.cached_reticle_target=function() error('retired target') end
-instance.observe(action,Vector3(0,0,0),Vector3(0,1,0))
-instance.observe(action,Vector3(0,0,0),Vector3(0,1,0))
+instance.observe(action,shot(Vector3(0,0,0),Vector3(0,1,0)))
+instance.observe(action,shot(Vector3(0,0,0),Vector3(0,1,0)))
 assert(instance.failures==2 and #logs==9,'failure created repeating error messages')
 commands.dtvr_ranged_evidence()
 print('PASS ranged evidence: five dispatch hooks, stock nil returns/results, bounded output, angular evidence, remote/replay/visit guards and failure isolation')
@@ -95,10 +110,16 @@ print('PASS ranged evidence: five dispatch hooks, stock nil returns/results, bou
 presentation.body_proxy={visual_owner=function(unit) return unit=='proxy' and 'right_hand_proxy' or nil end}
 local hits={{position=endpoint,distance=.02,actor={unit='proxy'}}}
 local before=#logs
-local a,b,c,d,e,f,g,h,i=hit_scan.process_hits(true,{}, {},'local',{},hits,Vector3(0,0,0),Vector3(0,1,0))
-assert(a==endpoint and b==nil and c==false and d==nil and e==false and f==0 and g=='surface' and h==nil and i==99)
+local function stock_results(first,...)
+    if older then return first,... end
+    assert(first==.02)
+    return ...
+end
+local a,b,c,d,e,f,g,h,i=stock_results(
+    hit_scan.process_hits(true,{}, {},'local',{},hits,Vector3(0,0,0),Vector3(0,1,0)))
+assert(a==endpoint and b==nil and c==false and d==nil and e==true and f==0 and g=='surface' and h==nil and i==99)
 assert(hits[1].position==endpoint and hits[1].actor.unit=='proxy','observer changed hit list')
-assert(logs[before+1]:find('distance=0.0200',1,true) and logs[before+2]:find('proxy=right_hand_proxy',1,true))
+assert(logs[before+1]:find('endpoint=0.0000,0.0200,0.0000 distance=0.0200 minion=true',1,true) and logs[before+2]:find('proxy=right_hand_proxy',1,true))
 for n=1,6 do hit_scan.process_hits(true,{}, {},'local',{},hits,Vector3(0,0,0),Vector3(0,1,0)) end
 assert(#logs==before+8,'hit observer exceeds four bounded shots')
 -- Past the cap the sweep still reports. Without this, "the sweep never ran"

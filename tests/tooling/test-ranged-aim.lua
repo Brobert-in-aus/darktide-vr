@@ -1,12 +1,18 @@
 -- Exercise the copied-class dispatch used by Stingray, not a base-only hook.
+-- Game 1.14 renamed the flame files and the shot component; "1.13" as the
+-- second argument runs everything against the older names.
+local older = arg[2] == "1.13"
+local component_name = older and "_action_component" or "_action_shoot_component"
+local flamer = older and "action_flamer_gas" or "action_shoot_flamer_gas"
+local other_flamer = older and "action_shoot_flamer_gas" or "action_flamer_gas"
 local modules, paths = {}, {
     "action_shoot_hit_scan", "action_shoot_pellets", "action_shoot_projectile",
-    "action_flamer_gas", "action_flamer_gas_burst",
+    flamer, flamer .. "_burst",
 }
 local action_root = "scripts/extension_systems/weapon/actions/"
 local function stock_prepare(self, marker)
     assert(marker == 42)
-    local a = self._action_component
+    local a = self[component_name]
     local first = self._multi_fire_mode ~= 2 or
         (a.num_shots_fired + 1) % #self._base_fire_configurations == 1
     if first then
@@ -48,7 +54,9 @@ modules[action_root .. "action_shoot_pellets"]._prepare_shooting = function(self
     base._prepare_shooting(self, ...)
     self.pellets_fired = 0
 end
+local absent = {[action_root .. other_flamer] = true, [action_root .. other_flamer .. "_burst"] = true}
 require = function(path)
+    if absent[path] then error("module '" .. path .. "' not found:\n\tno field package.preload") end
     if path:find("multi_fire_modes", 1, true) then return {simultaneous = 2} end
     modules[path] = modules[path] or {}
     return modules[path]
@@ -61,7 +69,7 @@ Managers = {
         return private and "shooting_range" or "mission"
     end}},
 }
-local safe_hooks,commands,echoes={},{},{}
+local safe_hooks,commands,echoes,errors={},{},{},{}
 local mod = {
     hook = function(_, class, method, callback)
         local original = class[method] or function() end
@@ -71,6 +79,7 @@ local mod = {
         safe_hooks[class]=safe_hooks[class] or {}; safe_hooks[class][method]=callback
     end, command = function(_,name,_,callback) commands[name]=callback end, info = function() end,
     echo=function(_,format,...) echoes[#echoes+1]=string.format(format,...) end,
+    error=function(_,format,...) errors[#errors+1]=string.format(format,...) end,
 }
 local aim = assert(loadfile(arg[1]))()
 -- The mod resolves a role to a physical side in one place
@@ -85,12 +94,13 @@ aim_presentation.hand_side = function(role)
     return role == 'support' and 'left' or 'right'
 end
 aim.install(mod, aim_presentation, {authoring_enabled = true, last_sequence = 1})
+assert(#errors == 0, "reported a class this version has: " .. tostring(errors[1]))
 local actual_muzzle = aim.third_person_muzzle
 aim.third_person_muzzle = function() return nil end
 local shared = {position = 1, rotation = 10, other = "unchanged"}
 local function action(class, group)
     return setmetatable({_player_unit = player, _first_person_component = shared,
-        _action_component = {num_shots_fired = 0}, _multi_fire_mode = group and 2 or 1,
+        [component_name] = {num_shots_fired = 0}, _multi_fire_mode = group and 2 or 1,
         _base_fire_configurations = group and {{}, {}} or {{}},
     }, {__index = class})
 end
@@ -107,12 +117,12 @@ for _, name in ipairs(paths) do
             else
                 assert(x == "prepared" and y == nil and z == 42)
             end
-            assert(a._action_component.shooting_rotation == 107, "head aim or double transform")
-            assert(a._action_component.shooting_position == 20, "head origin fallback")
+            assert(a[component_name].shooting_rotation == 107, "head aim or double transform")
+            assert(a[component_name].shooting_position == 20, "head origin fallback")
             assert(a.fx_rotation == 100, "muzzle FX used head rotation")
             assert(a._first_person_component == shared, "scoped pose leaked")
         end
-        assert(a._action_component.authors == (group and 2 or 4), "changed group authoring")
+        assert(a[component_name].authors == (group and 2 or 4), "changed group authoring")
         if name:find("flamer", 1, true) then
             assert(a:_acquire_targets() == 100 and a:_acquire_suppressed_units() == 100)
             assert(a._first_person_component == shared)
@@ -124,7 +134,7 @@ for _, case in ipairs({"remote", "untracked", "not_private"}) do
     a._player_unit = case == "remote" and remote or player
     enabled, private = case ~= "untracked", case ~= "not_private"
     a:_prepare_shooting(42)
-    assert(a._action_component.shooting_rotation == 17, "changed unsupported owner/state")
+    assert(a[component_name].shooting_rotation == 17, "changed unsupported owner/state")
 end
 a._player_unit, enabled, private = player, true, true
 assert(not pcall(aim.with_ranged_pose, a, function(self)
@@ -138,8 +148,8 @@ aim.converged_rotation = function(origin, position, rotation)
     return 120
 end
 a:_prepare_shooting(42)
-assert(a._action_component.shooting_position == 50)
-assert(a._action_component.shooting_rotation == 127, "lost stock offset at converged muzzle")
+assert(a[component_name].shooting_position == 50)
+assert(a[component_name].shooting_rotation == 127, "lost stock offset at converged muzzle")
 assert(a._first_person_component == shared)
 -- Barrel lookup runs before stock increments the counter.
 local source_seen
@@ -147,7 +157,7 @@ Unit = {alive = function() return true end, world_position = function(_, node) r
     world_rotation=function(_,node) return node+100 end}
 a._action_settings = {fx = {alternate_muzzle_flashes = true}}
 a._muzzle_fx_source_name, a._muzzle_fx_source_secondary_name = "left", "right"
-a._action_component.current_fire_config = 1
+a[component_name].current_fire_config = 1
 a._fire_configurations = function() return {{}} end
 a._reference_attachment_id = function() return nil end
 a._fx_extension = {vfx_spawner_unit_and_node = function(_, source)
@@ -155,10 +165,10 @@ a._fx_extension = {vfx_spawner_unit_and_node = function(_, source)
     return {}, 50, {}, 60
 end}
 for shot = 0, 3 do
-    a._action_component.num_shots_fired = shot
+    a[component_name].num_shots_fired = shot
     assert(actual_muzzle(a) == 60)
     assert(source_seen == (shot % 2 == 0 and "left" or "right"))
-    a._action_component.num_shots_fired=shot+1
+    a[component_name].num_shots_fired=shot+1
     local position,rotation=actual_muzzle(a,shot)
     assert(position==60 and rotation==160)
     assert(source_seen == (shot % 2 == 0 and "left" or "right"),'post-dispatch evidence selected the next barrel')
@@ -233,8 +243,8 @@ for _,owner in ipairs({player,remote}) do
         mission_action._player_unit=owner
         mission_action:_prepare_shooting(42)
         local permitted=owner==player and authority
-        assert(mission_action._action_component.shooting_rotation==(permitted and 107 or 17))
-        assert(mission_action._action_component.shooting_position==(permitted and 20 or 1))
+        assert(mission_action[component_name].shooting_rotation==(permitted and 107 or 17))
+        assert(mission_action[component_name].shooting_position==(permitted and 20 or 1))
         assert(mission_action._first_person_component==shared)
     end
 end
@@ -243,7 +253,7 @@ local mission_action=action(modules[action_root..paths[1]])
 mission_action:_prepare_shooting(42)
 owns=false
 mission_action:_prepare_shooting(42)
-assert(mission_action._action_component.shooting_rotation==17,"host loss retained hand authoring")
+assert(mission_action[component_name].shooting_rotation==17,"host loss retained hand authoring")
 print("mission_ranged=pass local_authority local_player stock_remote host_loss scope_restore")
 local network_hook=safe_hooks[modules["scripts/extension_systems/aim/player_unit_aim_extension"]].fixed_update
 Quaternion={forward=function(rotation) return rotation end}
@@ -271,8 +281,8 @@ aim.presentation.online_rules={enabled=function() return true end}
 for _,name in ipairs(paths) do
     local stock_action=action(modules[action_root..name])
     stock_action:_prepare_shooting(42)
-    assert(stock_action._action_component.shooting_position==shared.position)
-    assert(stock_action._action_component.shooting_rotation==shared.rotation+7)
+    assert(stock_action[component_name].shooting_position==shared.position)
+    assert(stock_action[component_name].shooting_rotation==shared.rotation+7)
     assert(stock_action._first_person_component==shared)
 end
 local reticles=0
@@ -334,16 +344,16 @@ assert(aim.target('right')==20 and aim.target('left')==30 and aim.target('unknow
 for _,name in ipairs(paths) do
     local left_action=action(modules[action_root..name])
     left_action:_prepare_shooting(42)
-    assert(left_action._action_component.shooting_position==30 and
-        left_action._action_component.shooting_rotation==207)
+    assert(left_action[component_name].shooting_position==30 and
+        left_action[component_name].shooting_rotation==207)
     assert(left_action._first_person_component==shared)
 end
 left_available=false
 assert(aim.target('dominant')==nil and aim.target('support')==20)
 local lost=action(modules[action_root..paths[1]])
 lost:_prepare_shooting(42)
-assert(lost._action_component.shooting_position==shared.position and
-    lost._action_component.shooting_rotation==shared.rotation+7,'Tracking loss fell back to the other hand')
+assert(lost[component_name].shooting_position==shared.position and
+    lost[component_name].shooting_rotation==shared.rotation+7,'Tracking loss fell back to the other hand')
 print('weapon_roles_ranged=pass dominant_input physical_identity tracking_loss stock_fallback')
 -- The shared runtime helper and the standalone range fallback must reject a
 -- retiring mode owner before a shot or status command escapes its scope.
@@ -356,7 +366,7 @@ for _,owner in ipairs({{},17,true,
     Managers.state.game_mode=owner
     local pending=action(modules[action_root..paths[1]])
     pending:_prepare_shooting(42)
-    assert(pending._action_component.shooting_position==shared.position)
+    assert(pending[component_name].shooting_position==shared.position)
     assert(aim.target()==nil)
     commands.dtvr_controller_aim_status()
     assert(echoes[#echoes]:find('mode=nil',1,true))
@@ -368,3 +378,35 @@ aim.presentation.current_game_mode_name=function() error('retiring helper') end
 commands.dtvr_controller_aim_status()
 assert(echoes[#echoes]:find('mode=nil',1,true))
 print('ranged_mode_retirement=pass shared_helper stock_fallback protected_lookup status')
+-- The next game update renames one more file. The mod says which one, once,
+-- and everything after it is still installed: in 1.14 the same case stopped
+-- the main chunk, and with it the VR viewer.
+for _, case in ipairs({
+    {gone = {paths[3]}, named = "action_shoot_projectile"},
+    {gone = {flamer, other_flamer}, named = "action_shoot_flamer_gas"},
+    {gone = {"action_sweep"}, named = "action_sweep"},
+}) do
+    absent, errors = {}, {}
+    for _, name in ipairs(case.gone) do absent[action_root .. name] = true end
+    if case.named ~= "action_shoot_flamer_gas" then absent[action_root .. other_flamer] = true end
+    absent[action_root .. other_flamer .. "_burst"] = true
+    local expected = 0
+    for _, name in ipairs(paths) do
+        modules[action_root .. name] = {_prepare_shooting = stock_prepare}
+        if not absent[action_root .. name] then expected = expected + 1 end
+    end
+    local late = "scripts/extension_systems/smart_targeting/player_unit_smart_targeting_extension"
+    modules[late] = {}
+    local survivor = assert(loadfile(arg[1]))()
+    survivor.install(mod, {}, {authoring_enabled = true, last_sequence = 1})
+    assert(#errors == 1 and errors[1]:find("missing_class=" .. action_root .. case.named .. " ", 1, true),
+        "the missing class is not named exactly once: " .. #errors)
+    assert(not errors[1]:find("\n", 1, true), "one line, not a loader trace")
+    local hooked = 0
+    for _, name in ipairs(paths) do
+        if modules[action_root .. name]._prepare_shooting ~= stock_prepare then hooked = hooked + 1 end
+    end
+    assert(hooked == expected, "a missing class took other weapons with it")
+    assert(modules[late].fixed_update, "installation stopped at the missing class")
+end
+print("ranged_missing_class=pass named_once others_hooked installation_continues")

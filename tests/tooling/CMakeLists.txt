@@ -175,6 +175,9 @@ if(BUILD_TESTING)
   add_test(NAME ranged_aim COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-aim.lua"
       "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_controller_aim.lua")
+  add_test(NAME ranged_aim_1_13 COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-aim.lua"
+      "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_controller_aim.lua" 1.13)
   add_test(NAME gameplay_context COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-gameplay-context.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_gameplay_context.lua"
@@ -325,6 +328,9 @@ if(BUILD_TESTING)
   add_test(NAME ranged_evidence COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-evidence.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_ranged_evidence.lua")
+  add_test(NAME ranged_evidence_1_13 COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-evidence.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_ranged_evidence.lua" 1.13)
   add_test(NAME weapon_stabilization COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-weapon-stabilization.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_weapon_stabilization.lua")
