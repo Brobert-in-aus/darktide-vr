@@ -20,6 +20,7 @@ struct CommandRecordingSnapshot {
   int eye{-1};
   std::uintptr_t pso{};
   bool cluster_light_raster{};
+  std::array<UINT, 2> cluster_fov_roots{UINT_MAX, UINT_MAX};
   std::uintptr_t root_signature{};
   std::uint64_t render_target{};
   std::uint64_t depth_target{};
