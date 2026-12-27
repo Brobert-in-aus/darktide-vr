@@ -654,6 +654,8 @@ if (-not $source.Contains(
         -not $source.Contains(
             'if presentation.cluster_light_visibility_fix_active then') -or
         -not $source.Contains(
+            'ui_native_capture.dtvr_cluster_light_visibility_fix_covered()) == 1') -or
+        -not $source.Contains(
             'presentation.projection_math.binocular_visibility_scale(left, right_eye)') -or
         -not $clusterLightRasterSource.Contains(
             'constexpr std::uint64_t kClusterLightRasterVertexShader =') -or
