@@ -59,7 +59,7 @@ local mod = {
 }
 local RegionLatency = load_game("scripts/backend/region_latency")
 package.loaded["scripts/backend/region_latency"] = RegionLatency
-assert(Region.install(mod, function() return now end))
+assert(Region.install(mod, false, function() return now end))
 local function start(mode)
     setting, now, posted = mode, 0, nil
     local result

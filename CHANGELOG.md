@@ -16,6 +16,9 @@ runtime package records the exact source revision alongside the version.
 - **Faster server check** (Hub and missions): shortens the wait before the hub
   loads when a server region does not answer. For now it is on only in
   automatic test runs; set it to Always to use it in normal play.
+- Automatic test runs can go from character select straight into the
+  Psykhanium shooting range, and pass the title screen by themselves. Normal
+  play is unchanged: a request counts only when it was made before the start.
 
 ### Fixed
 

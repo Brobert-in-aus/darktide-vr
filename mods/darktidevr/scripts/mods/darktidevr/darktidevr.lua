@@ -1908,36 +1908,12 @@ end
 
 function presentation.update_psykhanium(manager, t)
     local state = presentation.psykhanium
-    if (state.stage == "idle" or state.stage == "blocked" or
-            state.stage == "complete") and Mods and Mods.lua and Mods.lua.io and
-            t >= (state.flag_last_poll_t or -math.huge) + 0.25 then
-        state.flag_last_poll_t = t
-        local flag_path =
-            "./../mods/darktidevr/darktidevr_enter_psykhanium.flag"
-        local flag = Mods.lua.io.open(flag_path, "r")
-        if flag then
-            local request = flag:read("*all")
-            flag:close()
-            if string.find(request or "", "enter", 1, true) then
-                local consumed = Mods.lua.io.open(flag_path, "w")
-                if consumed then
-                    consumed:write("consumed\n")
-                    consumed:close()
-                end
-                state.stage = "wait_for_hub"
-                -- Steam/launcher/login startup can exceed five minutes during
-                -- unattended runs. Keep the one-shot armed until the hub is
-                -- genuinely ready; later stages retain their short deadlines.
-                state.deadline = t + 1200
-                state.last_error = nil
-                mod:info("DARKTIDEVR_PSYKHANIUM armed source=one_shot_flag")
-            end
-        end
-    end
     if state.stage == "idle" or state.stage == "complete" or
             state.stage == "blocked" then
         return
     end
+    -- darktidevr_unattended_entry.lua sets the stage outside this clock.
+    state.deadline = state.deadline or t + state.seconds
     if t > state.deadline then
         state.stage = "blocked"
         state.last_error = "timeout"
@@ -1945,6 +1921,13 @@ function presentation.update_psykhanium(manager, t)
         return
     end
 
+    -- The direct route waits at character select; a rejoined session can still
+    -- end in the hub.
+    if state.stage == "wait_main_menu" then
+        if presentation.current_game_mode_name() ~= "hub" then return end
+        presentation.unattended_entry.fall_back("hub_reached")
+        state.deadline = t + state.seconds
+    end
     if state.stage == "wait_for_hub" then
         if presentation.current_game_mode_name() ~= "hub" then return end
         local auth_ok, authenticated = pcall(function()
@@ -2041,11 +2024,13 @@ function presentation.update_psykhanium(manager, t)
             return mission and mission:mission_name()
         end)
         if game_mode == "shooting_range" and mission_ok and
-                mission_name == "tg_shooting_range" then
+                mission_name == "tg_shooting_range" and
+                presentation.gameplay_context.local_authority(Managers.state.game_session) then
             state.stage = "complete"
             state.last_error = nil
             mod:info(
-                "DARKTIDEVR_PSYKHANIUM result=pass game_mode=%s mission=%s",
+                "DARKTIDEVR_PSYKHANIUM result=pass %sgame_mode=%s mission=%s",
+                state.route == "direct" and "route=direct " or "",
                 tostring(game_mode), tostring(mission_name))
         end
     end
@@ -3388,8 +3373,12 @@ end
 -- UIWorldSpawner.create_viewport is too late for shader/root localization.
 presentation.native_startup = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_native_startup")
+presentation.unattended_entry = mod:io_dofile(
+    "darktidevr/scripts/mods/darktidevr/darktidevr_unattended_entry").install(mod, presentation,
+    presentation.startup_request)
 -- The main menu starts the region pings, so the shorter round loop goes in now.
-mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_region_ping").install(mod)
+mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_region_ping").install(mod,
+    presentation.unattended_entry.unattended)
 -- Per-frame cost of the mod's own Lua by section, opt-in (frame profile flag).
 presentation.frame_profile = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_frame_profile").install(mod,
@@ -15769,6 +15758,7 @@ mod:command(
     "Enter the single-player Psykhanium through the normal training-ground UI",
     function()
         presentation.psykhanium.stage = "open_training_view"
+        presentation.psykhanium.route = "hub"
         presentation.psykhanium.deadline = math.huge
         presentation.psykhanium.last_error = nil
         mod:echo("DARKTIDEVR_PSYKHANIUM armed")

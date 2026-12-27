@@ -14,7 +14,6 @@
 local RegionPing = {}
 
 RegionPing.SETTING = "fast_region_ping"
-RegionPing.ENTRY_FLAG = "./../mods/darktidevr/darktidevr_enter_psykhanium.flag"
 RegionPing.ROUNDS = 5
 -- Seconds. The first round uses the stock starting value. The second gives a
 -- silent target one longer chance. The third is longer again, but only when
@@ -34,16 +33,6 @@ function RegionPing.widgets()
             {text = "fast_region_ping_never", value = "never"},
         },
     }
-end
-
--- An armed Psykhanium entry request marks an unattended start. The request is
--- consumed later, on the first UI updates, so it is read once, at mod load.
-function RegionPing.unattended(open)
-    local file = open and open(RegionPing.ENTRY_FLAG, "r")
-    if not file then return false end
-    local text = file:read("*all")
-    file:close()
-    return type(text) == "string" and text:find("enter", 1, true) ~= nil
 end
 
 function RegionPing.enabled(setting, unattended)
@@ -116,11 +105,9 @@ function RegionPing.silent_count(samples)
     return silent, targets
 end
 
-function RegionPing.install(mod, clock)
+-- `unattended`: a launch armed the range entry or the character start.
+function RegionPing.install(mod, unattended, clock)
     clock = clock or function() return Application.time_since_launch() end
-    local files = Mods and Mods.lua and Mods.lua.io
-    local flag_ok, unattended = pcall(RegionPing.unattended, files and files.open)
-    unattended = flag_ok and unattended
     local found, service_class = pcall(require, "scripts/backend/region_latency")
     if not found or type(service_class) ~= "table" or type(service_class._recursive_ping) ~= "function" then
         mod:warning("DARKTIDEVR_REGION_PING mode=stock reason=method_missing")

@@ -52,6 +52,10 @@ if(BUILD_TESTING)
   add_test(NAME native_startup_flags COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-native-startup.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_native_startup.lua")
+  add_test(NAME unattended_entry COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-unattended-entry.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_unattended_entry.lua")
+  set_tests_properties(unattended_entry PROPERTIES PASS_REGULAR_EXPRESSION "unattended_entry=pass")
   add_test(NAME region_ping COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-region-ping.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_region_ping.lua")

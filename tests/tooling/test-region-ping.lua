@@ -55,14 +55,10 @@ local function new_class()
 end
 
 local mod, log, setting
-local function install(flag_text)
+local function install(unattended)
     now, stock_calls, pinged, log = 0, {}, {}, {}
     class = new_class()
     package.loaded["scripts/backend/region_latency"] = class
-    Mods = {lua = {io = {open = function(path, mode)
-        assert(path == Region.ENTRY_FLAG and mode == "r")
-        return flag_text and {read = function() return flag_text end, close = function() end} or nil
-    end}}}
     mod = {
         get = function(_, key) assert(key == Region.SETTING); return setting end,
         info = function(_, format, ...) log[#log + 1] = string.format(format, ...) end,
@@ -72,7 +68,7 @@ local function install(flag_text)
             object[method] = function(...) return handler(original, ...) end
         end,
     }
-    return Region.install(mod, function() return now end)
+    return Region.install(mod, unattended, function() return now end)
 end
 local function regions(...)
     local list = {}
@@ -190,12 +186,11 @@ responses, promise = run(list)
 stock_result(list, promise, responses)
 assert(log[1]:find("mode=stock reason=start_failed", 1, true))
 
--- The option, and what counts as an unattended start.
+-- The option, in unattended and in normal starts.
 for _, case in ipairs({
-    {"never", "enter\nlaunch_id=1", false}, {"never", nil, false},
-    {"automatic", "enter\nlaunch_id=1", true}, {"automatic", "disabled\nlaunch_id=1", false},
-    {"automatic", "consumed\n", false}, {"automatic", nil, false},
-    {"always", nil, true}, {nil, nil, false},
+    {"never", true, false}, {"never", false, false},
+    {"automatic", true, true}, {"automatic", false, false},
+    {"always", false, true}, {nil, true, true}, {nil, false, false},
 }) do
     setting = case[1]
     install(case[2])
