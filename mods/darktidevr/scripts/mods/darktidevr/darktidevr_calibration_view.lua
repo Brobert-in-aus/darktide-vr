@@ -44,6 +44,16 @@ local T_POSE_PROBLEM_TEXT = {
     uneven = "at different heights",
 }
 local MAX_SAMPLE_SPREAD = 0.015
+-- The T-pose is measured only in a reference taken while the player faces the
+-- panel: the trigger asks for a recentre and the capture waits for it, and then
+-- for the head and controller samples of the same reference to be the new ones.
+local RECENTER_TIMEOUT = 3
+local RECENTER_SETTLE = 0.15
+local MAX_WAIT_STEP = 0.1
+local RECENTER_FAILED_TEXT =
+    "The view could not be recentred, so nothing was captured. Check that the headset is on and tracking, face this panel, then release the trigger(s) and pull again."
+local CROSSED_TEXT =
+    "Not saved: your left hand was to the right of your right hand. Turn to face this panel, check that the left controller is in your left hand, then release the triggers and pull again."
 local TRIGGER_PULL_THRESHOLD = 0.75
 local TRIGGER_RELEASE_THRESHOLD = 0.25
 
@@ -103,6 +113,7 @@ DarktideVRCalibrationView.on_enter = function(self)
     self:_bind("seated_bilateral", "cb_select_mode")
     self:_bind("standing_left", "cb_select_mode")
     self:_bind("standing_right", "cb_select_mode")
+    self:_bind("recenter", "cb_recenter")
     self:_bind("retry", "cb_retry")
     self:_bind("back", "_on_back_pressed")
     self:_refresh_text()
@@ -119,7 +130,32 @@ DarktideVRCalibrationView.cb_select_mode = function(self, mode)
     self._runtime.samples = {}
     self._runtime.trigger_armed = false
     self._runtime.sample_error = nil
+    self._runtime.notice = nil
     self._runtime.preview_origin = nil
+    -- The player has just pointed at this panel, so they are facing it.
+    self:_request_recenter()
+    self:_refresh_text()
+end
+
+DarktideVRCalibrationView._request_recenter = function(self)
+    local provider = mod.darktidevr_calibration
+    return provider ~= nil and provider.request_recenter ~= nil and
+        provider.request_recenter() == true
+end
+
+DarktideVRCalibrationView.cb_recenter = function(self)
+    local runtime = self._runtime
+    -- A capture under way was measured in the old view.
+    if runtime.stage == "recenter_t_pose" or runtime.stage == "capture_t_pose" then
+        runtime.stage = "ready_t_pose"
+    elseif runtime.stage == "capture_sides" then
+        runtime.stage = "ready_sides"
+    end
+    runtime.samples = {}
+    runtime.trigger_armed = false
+    runtime.sample_error = nil
+    runtime.notice = not self:_request_recenter() and
+        "The view could not be recentred: the VR viewer did not take the request." or nil
     self:_refresh_text()
 end
 
@@ -136,6 +172,7 @@ DarktideVRCalibrationView.cb_retry = function(self)
     self._runtime.samples = {}
     self._runtime.trigger_armed = false
     self._runtime.sample_error = nil
+    self._runtime.notice = nil
     self:_refresh_text()
 end
 
@@ -173,8 +210,11 @@ DarktideVRCalibrationView._refresh_pose_preview = function(self, sample)
     local head = sample.head
     local scale = 260
     local runtime = self._runtime
-    if not runtime.preview_origin then
+    -- An origin from before a recentre places every marker wrong after it.
+    if not runtime.preview_origin or
+            runtime.preview_generation ~= sample.generation then
         runtime.preview_origin = { head[1], head[2], head[3] }
+        runtime.preview_generation = sample.generation
     end
     local origin = runtime.preview_origin
     local head_x = math.max(-250,
@@ -218,10 +258,48 @@ DarktideVRCalibrationView._update_ready_stage = function(self, sample)
             sample, TRIGGER_RELEASE_THRESHOLD, false)
     elseif self:_required_triggers(
             sample, TRIGGER_PULL_THRESHOLD, true) then
-        runtime.stage = runtime.stage == "ready_t_pose" and
-            "capture_t_pose" or "capture_sides"
         runtime.samples = {}
         runtime.sample_error = nil
+        runtime.notice = nil
+        if runtime.stage == "ready_sides" then
+            runtime.stage = "capture_sides"
+        elseif self:_request_recenter() then
+            runtime.stage = "recenter_t_pose"
+            runtime.recenter_from = sample.generation
+            runtime.recenter_waited = 0
+            runtime.recenter_settled = 0
+        else
+            self:_refuse_capture("ready_t_pose", RECENTER_FAILED_TEXT, "recenter_unavailable")
+        end
+    end
+end
+
+-- Back to the start of a step with nothing kept. The reason stays on screen
+-- until the triggers are pulled again.
+DarktideVRCalibrationView._refuse_capture = function(self, stage, text, reason)
+    local runtime = self._runtime
+    runtime.stage = stage
+    runtime.samples = {}
+    runtime.trigger_armed = false
+    runtime.sample_error = nil
+    runtime.notice = text
+    mod:info("DARKTIDEVR_CALIBRATION refused stage=%s reason=%s", stage, reason)
+end
+
+-- sample is nil while tracking is unavailable; the time limit still runs.
+DarktideVRCalibrationView._update_recenter_stage = function(self, sample, dt)
+    local runtime = self._runtime
+    local step = math.max(0, math.min(tonumber(dt) or 0, MAX_WAIT_STEP))
+    if sample and sample.generation ~= runtime.recenter_from then
+        runtime.recenter_settled = runtime.recenter_settled + step
+        if runtime.recenter_settled >= RECENTER_SETTLE then
+            runtime.stage = "capture_t_pose"
+        end
+        return
+    end
+    runtime.recenter_waited = runtime.recenter_waited + step
+    if runtime.recenter_waited >= RECENTER_TIMEOUT then
+        self:_refuse_capture("ready_t_pose", RECENTER_FAILED_TEXT, "recenter_timeout")
     end
 end
 
@@ -248,6 +326,16 @@ DarktideVRCalibrationView._finish_capture = function(self)
         return
     end
     runtime.sample_error = nil
+    -- Both in the saved frame, which every reader of the result uses, and as
+    -- the head faces: either one crossed is a measurement of nothing.
+    local head_yaw = samples[#samples].head_yaw
+    if mode.left and mode.right and (ArmLength.hands_crossed(means, 0) or
+            ArmLength.hands_crossed(means, head_yaw)) then
+        self:_refuse_capture(
+            runtime.stage == "capture_t_pose" and "ready_t_pose" or "ready_sides",
+            CROSSED_TEXT, string.format("hands_crossed head_yaw=%.2f", head_yaw or 0))
+        return
+    end
     if runtime.stage == "capture_t_pose" then
         runtime.t_pose = means
         runtime.stage = "ready_sides"
@@ -309,16 +397,32 @@ end
 DarktideVRCalibrationView._refresh_text = function(self)
     local runtime = self._runtime
     local stage = runtime.stage
-    local instruction = "Choose standing, seated, bilateral or single-arm calibration."
+    local mode = MODE_SETTINGS[runtime.mode]
+    local both = mode and mode.left and mode.right
+    local side = mode and mode.left and "left" or "right"
+    local triggers = both and "both triggers" or "the " .. side .. " trigger"
+    local instruction =
+        "Face this panel, then choose how you play. You will hold two poses: arms straight out to the sides, then arms down."
     if stage == "ready_t_pose" then
-        instruction = "Selected: " .. MODE_SETTINGS[runtime.mode].label ..
-            ". Stand straight and hold your arms straight out to the sides at shoulder height, fully extended, controllers pointing outward. Release the required trigger(s), then pull them to capture."
+        instruction = "Step 1 of 2 (" .. mode.label .. "). " ..
+            (mode.seated and "Sit" or "Stand") ..
+            " straight and face this panel. " ..
+            (both and
+                "Stretch your left arm out to the left and your right arm out to the right, straight and at shoulder height. Your left hand (L) goes to the left box and your right hand (R) to the right box." or
+                "Stretch your " .. side .. " arm out to the " .. side ..
+                    ", straight and at shoulder height, with your hand at the " .. side .. " box.") ..
+            " The boxes are only a guide: your arms may be longer or shorter. Keep looking at this panel. Release " ..
+            triggers .. ", then pull to capture. The view recentres first."
+    elseif stage == "recenter_t_pose" then
+        instruction = "Recentring the view. Keep facing this panel and hold the pose."
     elseif stage == "capture_t_pose" then
-        instruction = "Capturing T-pose. Hold still."
+        instruction = "Measuring your arms. Hold still."
     elseif stage == "ready_sides" then
-        instruction = "Relax the tracked arm(s) at your sides, release the required trigger(s), then pull them to capture."
+        instruction = "Step 2 of 2. Keep facing this panel and let your " ..
+            (both and "arms hang down at your sides" or side .. " arm hang down at your side") ..
+            ". Release " .. triggers .. ", then pull to capture."
     elseif stage == "capture_sides" then
-        instruction = "Capturing neutral pose. Hold still."
+        instruction = "Measuring your relaxed pose. Hold still."
     elseif stage == "complete" then
         local result = runtime.result or {}
         local arm = result.hand_span and string.format(
@@ -351,19 +455,27 @@ DarktideVRCalibrationView._refresh_text = function(self)
     self._widgets_by_name.instruction.content.text = instruction
     local count = #(runtime.samples or {})
     self._widgets_by_name.status.content.text = runtime.sample_error or
+        runtime.notice or
         (string.find(stage, "capture") and
             string.format("Stable samples: %d / %d", count, SAMPLE_FRAMES) or
+            stage == "recenter_t_pose" and "Waiting for the new view..." or
             (string.find(stage, "ready") and
                 (runtime.trigger_armed and
-                    "Tracking live - pull the required trigger(s)." or
-                    "Tracking live - release the required trigger(s) to arm capture.") or
+                    "Ready - pull " .. triggers .. "." or
+                    "Release " .. triggers .. " first.") or
             (runtime.result and "Saved calibration schema 4" or
                 "No calibration saved this session.")))
 end
 
 DarktideVRCalibrationView.update = function(self, dt, t, input_service)
     local stage = self._runtime.stage
-    if stage == "ready_t_pose" or stage == "ready_sides" or
+    if stage == "recenter_t_pose" then
+        local sample, error_message = self:_sample()
+        self._runtime.sample_error = not sample and error_message or nil
+        self:_refresh_pose_preview(sample)
+        self:_update_recenter_stage(sample, dt)
+        self:_refresh_text()
+    elseif stage == "ready_t_pose" or stage == "ready_sides" or
             stage == "capture_t_pose" or stage == "capture_sides" then
         local sample, error_message = self:_sample()
         if sample then

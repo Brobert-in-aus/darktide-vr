@@ -23,7 +23,7 @@ local calibration = {}
 calibration.profile_height = profile_height
 
 function calibration.install(mod, controller_state, get_head_pose,
-        refresh_controller_state)
+        refresh_controller_state, request_recenter)
     if mod.darktidevr_calibration then
         return mod.darktidevr_calibration
     end
@@ -32,6 +32,9 @@ function calibration.install(mod, controller_state, get_head_pose,
         controller_state = controller_state,
         get_head_pose = get_head_pose,
         refresh_controller_state = refresh_controller_state,
+        -- Asks the viewer to recentre; true when it could be asked. The new
+        -- reference shows as a new generation in the samples.
+        request_recenter = request_recenter,
         mode = nil,
         stage = "choose_mode",
         samples = {},
@@ -174,7 +177,7 @@ function calibration.install(mod, controller_state, get_head_pose,
             return
         end
         request.sample = {
-            generation = state.head_recenter_generation or 0,
+            generation = math.floor((tonumber(head[23]) or 0) + 0.5),
             left_tracked = state.left_grip_tracking_live == true,
             right_tracked = state.right_grip_tracking_live == true,
             left_trigger = tonumber(state.left_trigger) or 0,
@@ -185,6 +188,12 @@ function calibration.install(mod, controller_state, get_head_pose,
             head = {
                 tonumber(head[0]), -tonumber(head[2]), tonumber(head[1]),
             },
+            -- Where the head faces in the same basis, anticlockwise from
+            -- forward (an OpenXR yaw about +y is a Darktide yaw about +z).
+            head_yaw = math.atan2(
+                2 * (tonumber(head[3]) * tonumber(head[5]) +
+                    tonumber(head[6]) * tonumber(head[4])),
+                1 - 2 * (tonumber(head[3]) ^ 2 + tonumber(head[4]) ^ 2)),
             floor_eye_height = tonumber(head[24]) or 0,
         }
         if state.left_grip_tracking_live then
