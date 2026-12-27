@@ -90,7 +90,7 @@ active locals per chunk. `turning` is the smallest complete example: settings in
 | Area | Modules |
 | --- | --- |
 | Options and text | `data` options menu; `localization` strings; `options_layout` menu height |
-| Startup and session | `native_startup` flag files; `viewer` viewer process; `session_control` scripted quit; `visual_settings` disables blur, DoF, lens effects; `gameplay_context` where VR input and aim are allowed; `synthetic_lock` keeps test input in a private range |
+| Startup and session | `native_startup` flag files; `viewer` viewer process; `session_control` scripted quit; `region_ping` shorter region latency check before the hub; `visual_settings` disables blur, DoF, lens effects; `gameplay_context` where VR input and aim are allowed; `synthetic_lock` keeps test input in a private range |
 | Cameras and render | `projection_math` eye projections; `eye_targets` opt-in per-eye outputs; `frame_profile` Lua cost per section; `render_world_census` opt-in world counts |
 | HUD and world markers | `hud_panel` floating HUD; `marker_world` markers on world planes; `marker_atlas` offscreen marker cells; `marker_gui` per-marker GUI; `marker_metrics` opt-in geometry log; `marker_plane` marker plane geometry; `crosshair_feedback` charge and hit pieces |
 | Diegetic displays | `hand_overlay` see-through panels at the hands; `ammo_readout` ammo by the gun; `wrist_display` health bars; `holster_counts` holster labels; `teammate_status` over teammates; `weapon_charge_display` charge bars at weapon; `scanner_holo` auspex hologram placement |

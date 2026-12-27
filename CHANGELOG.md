@@ -13,6 +13,9 @@ runtime package records the exact source revision alongside the version.
   The "Recentre view" key (Z) now works with controllers too, and moved to
   Movement and turning. Your character keeps facing the same way.
 - The calibration has a "Recenter view" button.
+- **Faster server check** (Hub and missions): shortens the wait before the hub
+  loads when a server region does not answer. For now it is on only in
+  automatic test runs; set it to Always to use it in normal play.
 
 ### Fixed
 

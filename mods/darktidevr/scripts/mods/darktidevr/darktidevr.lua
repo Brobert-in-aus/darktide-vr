@@ -3388,6 +3388,8 @@ end
 -- UIWorldSpawner.create_viewport is too late for shader/root localization.
 presentation.native_startup = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_native_startup")
+-- The main menu starts the region pings, so the shorter round loop goes in now.
+mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_region_ping").install(mod)
 -- Per-frame cost of the mod's own Lua by section, opt-in (frame profile flag).
 presentation.frame_profile = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_frame_profile").install(mod,

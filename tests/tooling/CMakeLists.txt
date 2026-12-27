@@ -52,6 +52,10 @@ if(BUILD_TESTING)
   add_test(NAME native_startup_flags COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-native-startup.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_native_startup.lua")
+  add_test(NAME region_ping COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-region-ping.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_region_ping.lua")
+  set_tests_properties(region_ping PROPERTIES PASS_REGULAR_EXPRESSION "region_ping=pass")
   add_test(NAME luajit_compiler_contract COMMAND "${LUAJIT_VALIDATOR}"
     "${PROJECT_SOURCE_DIR}/tools/lua/test-compiler.lua")
   add_test(NAME luajit_source_path COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
