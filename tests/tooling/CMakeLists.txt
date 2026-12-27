@@ -100,6 +100,8 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME generated_health_analysis COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test-generated-health.py")
+  add_test(NAME session_performance_summary COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-summarize-session.py")
   add_test(NAME xr_frame_stage_analysis COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test-xr-frame-stages.py")
   add_test(NAME vdxr_trace_analysis COMMAND "${Python3_EXECUTABLE}" -B
