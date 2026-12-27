@@ -25,6 +25,17 @@ function Context.local_authority(session)
     return Context.authority(session) == true
 end
 
+-- Where synthetic (test) input may act: a range whose simulation this process
+-- owns. Returns the answer and its reason. Every other state, including a
+-- missing, loading or failing one, is a refusal.
+function Context.synthetic_input(game_mode, session)
+    local mode = Context.game_mode_name(game_mode)
+    if not mode then return false, "no_game_mode" end
+    if not ranges[mode] then return false, "game_mode_" .. mode end
+    if not Context.local_authority(session) then return false, "no_local_authority" end
+    return true, mode
+end
+
 -- The owner installs its setting reader here; without one, remote missions
 -- are admitted. A failing reader admits nothing.
 function Context.remote_missions_allowed() return true end

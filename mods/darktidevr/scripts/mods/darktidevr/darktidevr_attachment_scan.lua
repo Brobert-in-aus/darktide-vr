@@ -63,10 +63,16 @@ function Scan.install(mod, presentation)
         enabled = value:match("^%s*scan%s*$") ~= nil or view ~= nil
         return enabled
     end
+    -- The posed view: it moves the hands and holds buttons with no controller,
+    -- so it works only where synthetic input may act.
+    local function posed_view()
+        local view = api.view
+        if view and view.active and presentation.synthetic_lock.allowed() then return view end
+    end
     -- Called after the controller poses are read each frame.
     function api.override_controllers(observation)
-        local view = api.view
-        if not view or not view.active then return end
+        local view = posed_view()
+        if not view then return end
         local half = math.rad(view.yaw) * 0.5
         local qz, qw = math.sin(half), math.cos(half)
         for _, kind in ipairs({"grip", "aim"}) do
@@ -100,8 +106,8 @@ function Scan.install(mod, presentation)
     -- both grips, right stick up and down), so the weapon and ammo stay put.
     local VIEW_MASK = bit.bnot(1 + 4 + 512 + 2048 + 4096)
     function api.mask_gameplay_input(observation)
-        local view = api.view
-        if not view or not view.active then return end
+        local view = posed_view()
+        if not view then return end
         for _, name in ipairs({"gameplay_pressed", "gameplay_held", "gameplay_released"}) do
             local values = observation[name]
             if values then values[0] = bit.band(tonumber(values[0]) or 0, VIEW_MASK) end

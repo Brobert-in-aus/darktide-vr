@@ -652,6 +652,12 @@ local presentation = {
 -- Native hooks initialize during this chunk, before gameplay hooks install.
 presentation.spectator_module = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_spectator_input")
+-- Every native read of head, controller or menu pointer input goes through it.
+presentation.synthetic_lock = mod:io_dofile(
+    "darktidevr/scripts/mods/darktidevr/darktidevr_synthetic_lock"
+).install(mod, presentation, function(allowed)
+    ui_native_capture.dtvr_permit_synthetic_input(allowed)
+end)
 
 -- Stingray 1.6 exposed a native SteamVR namespace when its VR subsystem was
 -- compiled in. Record presence only; do not call or mutate an undocumented
@@ -884,6 +890,7 @@ local function ensure_ui_native_hooks()
         unsigned long long dtvr_billboard_observed_stride_count(
             unsigned int slot, unsigned int stride);
         unsigned long long dtvr_billboard_basis_patch_count(void);
+        int dtvr_permit_synthetic_input(int allowed);
         int dtvr_read_head_pose(float *values, unsigned long long *sequence);
         int dtvr_read_head_pose_v2(float *values,
             unsigned long long *sequence,
@@ -1131,7 +1138,8 @@ local function ensure_ui_native_hooks()
     controller_observation.gameplay_sequence =
         ffi.new("unsigned long long[1]")
     controller_observation.gameplay_movement = ffi.new("float[2]")
-    presentation.spectator_reader = presentation.spectator_module.native_reader(ffi,library)
+    presentation.spectator_reader = presentation.spectator_module.native_reader(ffi,library,
+        presentation.synthetic_lock.read)
     controller_observation.ik_input = ffi.new("float[17]")
     controller_observation.ik_output = ffi.new("float[14]")
     controller_observation.ik_flags = ffi.new("unsigned int[1]")
@@ -2494,6 +2502,13 @@ function presentation.apply_menu_pointer_probe(pointer)
     if probe.stage ~= "press" and probe.stage ~= "armed" then
         return pointer
     end
+    -- A click at any coordinate is test input like any other.
+    if not presentation.synthetic_lock.allowed() then
+        if probe.stage == "armed" then presentation.consume_menu_primary(pointer) end
+        probe.stage = "idle"
+        probe.action = nil
+        return pointer
+    end
     local x, y, width, height = string.match(
         probe.action or "", "^pointer_(%d+)_(%d+)_(%d+)_(%d+)$")
     x = tonumber(x)
@@ -2550,21 +2565,28 @@ function presentation.read_menu_pointer()
     end
     local read_result = nil
     if pointer.read_state_v3 then
-        read_result = pointer.read_state(pointer.values, 13, pointer.sequence,
+        read_result = presentation.synthetic_lock.read(pointer.read_state, pointer.values, 13, pointer.sequence,
             pointer.timestamp_ns, pointer.transport_generation_value)
     elseif pointer.read_state_v2 then
-        read_result = pointer.read_state(
+        read_result = presentation.synthetic_lock.read(
+            pointer.read_state,
             pointer.values,
             pointer.sequence,
             pointer.timestamp_ns,
             pointer.transport_generation_value)
     else
-        read_result = pointer.read_state(
+        read_result = presentation.synthetic_lock.read(
+            pointer.read_state,
             pointer.values,
             pointer.sequence,
             pointer.timestamp_ns)
     end
     if read_result ~= 0 then
+        -- Clicks counted while the pointer was locked out must not arrive as
+        -- one when it is admitted again.
+        if read_result == presentation.synthetic_lock.BLOCKED then
+            pointer.rebaseline = true
+        end
         return presentation.apply_menu_pointer_probe(pointer)
     end
     local sequence = tonumber(pointer.sequence[0])
@@ -2577,8 +2599,9 @@ function presentation.read_menu_pointer()
         age_ns = tonumber(ui_native_capture.dtvr_qpc_ticks()) *
             1000000000 / qpc_frequency - timestamp_ns
     end
-    local generation_changed =
+    local generation_changed = pointer.rebaseline == true or
         transport_generation ~= pointer.transport_generation
+    pointer.rebaseline = nil
     local is_new = generation_changed or sequence ~= pointer.last_sequence
     pointer.x = tonumber(pointer.values[1])
     pointer.y = tonumber(pointer.values[2])
@@ -2791,11 +2814,11 @@ end
 
 function presentation.read_head_pose()
     if presentation.read_head_pose_v2 then
-        return presentation.read_head_pose_v2(
+        return presentation.synthetic_lock.read_state(presentation.read_head_pose_v2,
             head_pose_values, head_pose_sequence,
             presentation.head_pose_transport_generation)
     end
-    return ui_native_capture.dtvr_read_head_pose(
+    return presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_head_pose,
         head_pose_values, head_pose_sequence)
 end
 
@@ -3026,7 +3049,8 @@ local function apply_head_tracking(clean_position, clean_rotation)
     local controller_result = 2
     if controller_observation.values then
         if controller_observation.read_state_v2 then
-            controller_result = controller_observation.read_state_v2(
+            controller_result = presentation.synthetic_lock.read_state(
+                controller_observation.read_state_v2,
                 controller_observation.values,
                 controller_observation.tracking_flags,
                 controller_observation.buttons,
@@ -3034,7 +3058,8 @@ local function apply_head_tracking(clean_position, clean_rotation)
                 controller_observation.timestamp_ns,
                 controller_observation.transport_generation)
         else
-            controller_result = ui_native_capture.dtvr_read_controller_state(
+            controller_result = presentation.synthetic_lock.read_state(
+                ui_native_capture.dtvr_read_controller_state,
                 controller_observation.values,
                 controller_observation.tracking_flags,
                 controller_observation.buttons,
@@ -6159,6 +6184,19 @@ function presentation.inject_primary_action(self, main_t, input)
             end
         end
     end
+    local primary_stage = controller_observation.primary_action_stage
+    if not controller_observation.primary_action_armed and
+            primary_stage ~= "press" and primary_stage ~= "held" and
+            primary_stage ~= "release" then return end
+    if not presentation.synthetic_lock.allowed() then
+        -- An armed request waits for a range. A shot under way ends here, with
+        -- no release edge: stock reads the missing hold as a cancelled one.
+        if not controller_observation.primary_action_armed then
+            controller_observation.primary_action_stage = "cancelled"
+            controller_observation.primary_action_injected = false
+        end
+        return
+    end
     if controller_observation.primary_action_stage == "held" then
         local actions = self._ephemeral_actions
         local cache = self._ephemeral_action_cache
@@ -6178,11 +6216,6 @@ function presentation.inject_primary_action(self, main_t, input)
     end
     if not controller_observation.primary_action_armed or
             controller_observation.primary_action_injected then
-        return
-    end
-    local game_mode_name = active_game_mode_name()
-    if game_mode_name ~= "shooting_range" and
-            game_mode_name ~= "training_grounds" then
         return
     end
     if not controller_observation.authoring_enabled or
@@ -6569,7 +6602,8 @@ function presentation.read_recenter_controls()
             timestamp_ns = ffi.new("unsigned long long[1]")}
         presentation.recenter_buffers = buffers
     end
-    if ui_native_capture.dtvr_read_controller_state(buffers.values, buffers.flags, buffers.buttons,
+    if presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_controller_state,
+            buffers.values, buffers.flags, buffers.buttons,
             buffers.sequence, buffers.timestamp_ns) ~= 0 then return nil end
     local frequency = tonumber(ui_native_capture.dtvr_qpc_frequency())
     if not (frequency > 0) or tonumber(ui_native_capture.dtvr_qpc_ticks()) * 1000000000 / frequency -
@@ -6829,7 +6863,9 @@ end
 presentation.ads_test_poll = 0
 function presentation.ads_test_flag()
     presentation.ads_test_poll = (presentation.ads_test_poll or 0) - 1
-    if presentation.ads_test_poll > 0 then return presentation.ads_test_enabled == true end
+    if presentation.ads_test_poll > 0 then
+        return presentation.ads_test_enabled == true and presentation.synthetic_lock.allowed()
+    end
     presentation.ads_test_poll = 300
     local io_api = Mods and Mods.lua and Mods.lua.io
     local file = io_api and io_api.open("./../mods/darktidevr/darktidevr_ads_test.flag", "r")
@@ -6837,7 +6873,7 @@ function presentation.ads_test_flag()
     local value = file:read(32) or ""
     file:close()
     presentation.ads_test_enabled = value:match("^%s*enabled%s*$") ~= nil
-    return presentation.ads_test_enabled
+    return presentation.ads_test_enabled and presentation.synthetic_lock.allowed()
 end
 
 function presentation.track_aim_down_sights()
@@ -6892,6 +6928,19 @@ function presentation.device_wield_precedence(pressed, player_unit)
     return ok and result or pressed
 end
 
+-- The camera update keeps the last controller sample between two frames. When
+-- the lock closes, its aim, sticks and triggers must not outlive it.
+function presentation.drop_controller_sample()
+    for _, name in ipairs({"right_aim_usable", "left_aim_usable", "right_grip_usable",
+            "left_grip_usable", "right_grip_tracking_live", "left_grip_tracking_live"}) do
+        controller_observation[name] = false
+    end
+    for _, name in ipairs({"right_trigger", "left_trigger", "right_stick_x", "right_stick_y",
+            "left_stick_x", "left_stick_y"}) do
+        controller_observation[name] = 0
+    end
+end
+
 function presentation.inject_gameplay_input(self, main_t, input)
     if not presentation.gameplay_context.local_input_handler(
             self, Managers and Managers.player) then return end
@@ -6936,7 +6985,8 @@ function presentation.inject_gameplay_input(self, main_t, input)
         presentation.is_first_person_body_mode(game_mode_name) and
         presentation.mode == 1 and not ui_inputs_in_use and
         presentation.gameplay_context.input_service_enabled(input)
-    local result = ui_native_capture.dtvr_read_gameplay_input(
+    local result = presentation.synthetic_lock.read(
+        ui_native_capture.dtvr_read_gameplay_input,
         active and 1 or 0,
         controller_observation.gameplay_pressed,
         controller_observation.gameplay_held,
@@ -6944,6 +6994,9 @@ function presentation.inject_gameplay_input(self, main_t, input)
         controller_observation.gameplay_sequence,
         controller_observation.gameplay_movement)
     controller_observation.gameplay_input_active = active and result == 0
+    if result == presentation.synthetic_lock.BLOCKED then
+        presentation.drop_controller_sample()
+    end
     if presentation.attachment_scan and presentation.attachment_scan.mask_gameplay_input then
         presentation.attachment_scan.mask_gameplay_input(controller_observation)
     end
@@ -7104,7 +7157,10 @@ mod:hook_safe(
                     self, Managers and Managers.player) ~= presentation.gameplay_input_owner[2] then return end
         -- Stock selects its service again for each fixed frame. Ownership can
         -- change after pre_update; cancel before merging history or authoring aim.
-        if not presentation.gameplay_context.input_service_enabled(input) then
+        -- Synthetic input also ends here if the range or its authority is gone.
+        local revoked = presentation.synthetic_lock.revoked()
+        if revoked then presentation.drop_controller_sample() end
+        if revoked or not presentation.gameplay_context.input_service_enabled(input) then
             controller_observation.gameplay_input_active = false
             controller_observation.gameplay_stick_active = false
             controller_observation.primary_action_injected = false
@@ -15751,7 +15807,7 @@ mod:io_dofile(
     return head_pose_values
 end, function()
     if not ui_native_capture or not controller_observation.values or
-            ui_native_capture.dtvr_read_controller_state(
+            presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_controller_state,
                 controller_observation.values,
                 controller_observation.tracking_flags,
                 controller_observation.buttons,
@@ -15976,7 +16032,7 @@ do
     local function read_triggers()
         if not ui_native_capture or not controller_observation.values or
                 not ui_native_capture.dtvr_read_controller_state or
-                ui_native_capture.dtvr_read_controller_state(
+                presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_controller_state,
                     controller_observation.values,
                     controller_observation.tracking_flags,
                     controller_observation.buttons,

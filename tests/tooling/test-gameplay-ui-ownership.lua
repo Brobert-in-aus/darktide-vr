@@ -21,6 +21,8 @@ presentation={mode=1,gameplay_context=dofile(arg[2]),
     is_first_person_body_mode=function(mode) return mode=='hub' end,
     apply_controller_turning=function() end,
     keyboard_mouse_enabled=function() return false end,controllers_disabled=function() return false end}
+presentation.synthetic_lock=mod:io_dofile('x/darktidevr_synthetic_lock').install(mod,presentation,
+    function() error('Live input asked for a synthetic permit') end)
 presentation.controller_bindings=dofile(arg[3]).install(mod)
 presentation.gameplay_input_bindings=presentation.controller_bindings.bindings
 -- The real function takes the recentre gesture out first (view_recenter).
