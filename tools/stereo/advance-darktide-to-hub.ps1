@@ -187,13 +187,27 @@ function Send-DarktideKey {
     [DarktideStartupFocus]::GetWindowThreadProcessId(
         [DarktideStartupFocus]::GetForegroundWindow(),
         [ref] $foregroundProcessId) | Out-Null
+    if ($foregroundProcessId -ne $Process.Id) { return }
+    $shell = New-Object -ComObject WScript.Shell
+    $shell.SendKeys($Keys)
+    ++$script:startupKeyAttempts[$ExpectedState]
+}
+
+# Reports which program holds the foreground whenever that changes, and applies
+# -ActivateWhenIdleSeconds. Separate from key delivery, which never activates.
+function Update-DarktideForeground([System.Diagnostics.Process] $Process) {
+    if ((Get-DarktideStartupState) -ne 'StateTitle') { return }
+    $foregroundProcessId = [uint32] 0
+    [DarktideStartupFocus]::GetWindowThreadProcessId(
+        [DarktideStartupFocus]::GetForegroundWindow(),
+        [ref] $foregroundProcessId) | Out-Null
     if ($foregroundProcessId -ne $script:lastForeground) {
         # The program's name only: a window title can hold private text.
         $script:lastForeground = $foregroundProcessId
         $owner = Get-Process -Id ([int]$foregroundProcessId) -ErrorAction SilentlyContinue
         Write-StartupEvent ("startup.foreground={0} idle_seconds={1:n0} keys_sent={2}" -f
             $(if ($owner) { $owner.ProcessName } else { 'none' }),
-            [DarktideStartupFocus]::IdleSeconds(), $script:startupKeyAttempts[$ExpectedState])
+            [DarktideStartupFocus]::IdleSeconds(), $script:startupKeyAttempts['StateTitle'])
     }
     if ($foregroundProcessId -ne $Process.Id) {
         if (-not (Test-DarktideActivation -RequiredIdleSeconds $ActivateWhenIdleSeconds `
@@ -201,11 +215,7 @@ function Send-DarktideKey {
         $Process.Refresh()
         $script:gameActivated = [DarktideStartupFocus]::Activate($Process.MainWindowHandle)
         Write-StartupEvent "startup.activated=$($script:gameActivated)"
-        if (-not $script:gameActivated) { return }
     }
-    $shell = New-Object -ComObject WScript.Shell
-    $shell.SendKeys($Keys)
-    ++$script:startupKeyAttempts[$ExpectedState]
 }
 
 function Wait-DarktideLeavesTitle {
@@ -225,6 +235,7 @@ function Wait-DarktideLeavesTitle {
     # the title view. Retry only while waiting for the next log-owned state
     # boundary so input cannot leak through character select or into the hub.
     while ((Get-Date) -lt $Deadline) {
+        Update-DarktideForeground -Process $Process
         Send-DarktideKey -Process $Process -Keys ' ' -ExpectedState 'StateTitle'
         $retryDeadline = (Get-Date).AddSeconds(2)
         if ($retryDeadline -gt $Deadline) {

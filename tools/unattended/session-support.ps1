@@ -2,6 +2,10 @@
 # Dot-sourced by the runner and by tests/tooling/test-unattended-session.ps1;
 # loading it has no side effects. Runs on Windows PowerShell 5.1 and later.
 
+# Windows PowerShell started from PowerShell 7 inherits its module path and then
+# lacks Get-FileHash.
+Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
+
 # The game and Pimax keep their logs open for writing while a run reads them.
 function Read-SharedText([Parameter(Mandatory)][string] $Path) {
     $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
