@@ -2,6 +2,7 @@ add_library(darktidevr_core STATIC
   aim_stabilization.cpp
   fingerprint.cpp
   gameplay_input.cpp
+  head_recenter.cpp
   head_tracking.cpp
   menu_pointer_input.cpp
   output_layout.cpp
