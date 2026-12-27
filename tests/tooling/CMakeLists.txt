@@ -70,6 +70,13 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/test-interaction-profiles.py")
   set_tests_properties(interaction_profiles PROPERTIES
     PASS_REGULAR_EXPRESSION "interaction_profiles=pass")
+  add_test(NAME game_surface_reader COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-game-surface.py"
+    "${PROJECT_SOURCE_DIR}/tools/lua/check-game-surface.py")
+  # Skipped unless DARKTIDE_GAME_SOURCE names a decompiled game source tree.
+  add_test(NAME game_surface COMMAND "${Python3_EXECUTABLE}" -B
+    "${PROJECT_SOURCE_DIR}/tools/lua/check-game-surface.py")
+  set_tests_properties(game_surface PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME particle_submission_reader COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test-particle-submissions.py")
   add_test(NAME stereo_camera_coherence COMMAND "${Python3_EXECUTABLE}" -B

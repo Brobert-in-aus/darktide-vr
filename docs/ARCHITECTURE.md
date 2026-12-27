@@ -128,7 +128,7 @@ Any Lua change also needs `lua_source_compile`, `lua_source_invariants`,
 | Viewer session and submission | `src/xr/main.cpp` | every headset | `xr_harness_help`, `xr_disabled_contract`, `delivery_cadence` |
 | Accepted OpenXR runtimes | `tools/unattended/xr-readiness.ps1` | preflight, `AGENTS.md` | `validate-xr-readiness`, `preflight_device_inventory` |
 | Deployment | `tools/stereo/sync-darktide-vr-dev.ps1` | installed game folder | `deployment_sync`, `installed_lua_gates` |
-| Darktide update | `tools/stereo/set-skinner-assert-patch.ps1`, `native_capture.cpp:14008` | see below | `skinner_patch_discovery` |
+| Darktide update | `tools/stereo/set-skinner-assert-patch.ps1`, `native_capture.cpp:14008`; `tools/lua/check-game-surface.py` | see below | `skinner_patch_discovery`, `game_surface` |
 
 ## Constraints that bite
 
@@ -137,6 +137,12 @@ Any Lua change also needs `lua_source_compile`, `lua_source_invariants`,
   (`tools/stereo/set-skinner-assert-patch.ps1:135`; the 1.14.0 lines are on our
   fork only). The DLL finds one upload-flush function by a 34-byte signature
   (`src/producer/native_capture.cpp:14008`).
+- **Game scripts.** An update renames Lua files, classes and methods the mod
+  requires or hooks; an error in the main chunk stops everything after it, the
+  viewer included. `python tools/lua/check-game-surface.py --game-source <tree>
+  --baseline <older tree>` checks every one against decompiled source and lists
+  hooked methods that changed. CTest `game_surface` runs it when
+  `DARKTIDE_GAME_SOURCE` is set and is skipped otherwise.
 - **Driver.** The generated-frame path runs only with `_nvngx.dll` 32.0.16.1088
   (driver 610.88): `verified_runtime`, `src/producer/ngx_output_probe.cpp:535`.
 - **Mission servers own damage and shot results.** Client-side poses do not move
