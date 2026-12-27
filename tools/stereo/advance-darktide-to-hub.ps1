@@ -7,6 +7,13 @@ param(
 
     [int] $GameProcessId = 0,
 
+    # Bring the game to the foreground once at the title, when nobody has used
+    # the keyboard or mouse for this many seconds. 0: never. An unattended
+    # start without the launcher needs it: Windows may keep the new window in
+    # the background, and the title takes keys only in front.
+    [ValidateRange(0, 3600)]
+    [int] $ActivateWhenIdleSeconds = 0,
+
     [string] $GameExe =
         'D:\SteamLibrary\steamapps\common\Warhammer 40,000 DARKTIDE\binaries\Darktide.exe',
 
@@ -25,6 +32,8 @@ $script:ownedProcess = $null
 $script:ownedProcessStart = $null
 $script:ownedLogPath = $null
 $script:startupKeyAttempts = @{ StateTitle = 0; StateMainMenu = 0 }
+$script:lastForeground = $null
+$script:gameActivated = $false
 
 function Assert-DarktideStartupOwner {
     if (-not $script:ownedProcess) { return }
@@ -51,6 +60,38 @@ public static class DarktideStartupFocus {
     public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInput { public uint Size; public uint Time; }
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInput info);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint attach, uint attachTo, bool value);
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr window);
+    public static double IdleSeconds() {
+        var info = new LastInput();
+        info.Size = (uint)Marshal.SizeOf(info);
+        if (!GetLastInputInfo(ref info)) return 0;
+        return unchecked((uint)Environment.TickCount - info.Time) / 1000.0;
+    }
+    // Same activation as the launcher helper, without a click or cursor move.
+    public static bool Activate(IntPtr window) {
+        if (window == IntPtr.Zero) return false;
+        uint ignored;
+        var front = GetForegroundWindow();
+        var current = GetCurrentThreadId();
+        var frontThread = front == IntPtr.Zero ? 0 : GetWindowThreadProcessId(front, out ignored);
+        var attached = frontThread != 0 && frontThread != current &&
+            AttachThreadInput(current, frontThread, true);
+        try { BringWindowToTop(window); SetForegroundWindow(window); }
+        finally { if (attached) AttachThreadInput(current, frontThread, false); }
+        System.Threading.Thread.Sleep(100);
+        return GetForegroundWindow() == window;
+    }
 }
 '@
 
@@ -115,6 +156,15 @@ function Wait-DarktideLogMatch {
     throw "Timed out waiting for Darktide state: $($Patterns -join ', ')"
 }
 
+# Taking the foreground is allowed once, and never from somebody at the PC.
+function Test-DarktideActivation([int] $RequiredIdleSeconds, [double] $IdleSeconds, [bool] $AlreadyActivated) {
+    $RequiredIdleSeconds -gt 0 -and -not $AlreadyActivated -and $IdleSeconds -ge $RequiredIdleSeconds
+}
+
+function Write-StartupEvent([string] $Message) {
+    Write-Host ('{0} {1}' -f (Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff'), $Message)
+}
+
 function Send-DarktideKey {
     param(
         [Parameter(Mandatory)]
@@ -137,7 +187,22 @@ function Send-DarktideKey {
     [DarktideStartupFocus]::GetWindowThreadProcessId(
         [DarktideStartupFocus]::GetForegroundWindow(),
         [ref] $foregroundProcessId) | Out-Null
-    if ($foregroundProcessId -ne $Process.Id) { return }
+    if ($foregroundProcessId -ne $script:lastForeground) {
+        # The program's name only: a window title can hold private text.
+        $script:lastForeground = $foregroundProcessId
+        $owner = Get-Process -Id ([int]$foregroundProcessId) -ErrorAction SilentlyContinue
+        Write-StartupEvent ("startup.foreground={0} idle_seconds={1:n0} keys_sent={2}" -f
+            $(if ($owner) { $owner.ProcessName } else { 'none' }),
+            [DarktideStartupFocus]::IdleSeconds(), $script:startupKeyAttempts[$ExpectedState])
+    }
+    if ($foregroundProcessId -ne $Process.Id) {
+        if (-not (Test-DarktideActivation -RequiredIdleSeconds $ActivateWhenIdleSeconds `
+                -IdleSeconds ([DarktideStartupFocus]::IdleSeconds()) -AlreadyActivated $script:gameActivated)) { return }
+        $Process.Refresh()
+        $script:gameActivated = [DarktideStartupFocus]::Activate($Process.MainWindowHandle)
+        Write-StartupEvent "startup.activated=$($script:gameActivated)"
+        if (-not $script:gameActivated) { return }
+    }
     $shell = New-Object -ComObject WScript.Shell
     $shell.SendKeys($Keys)
     ++$script:startupKeyAttempts[$ExpectedState]
@@ -176,7 +241,7 @@ function Wait-DarktideLeavesTitle {
             # stops retries as soon as character select begins loading.
         }
     }
-    throw 'Timed out advancing Darktide from the title screen.'
+    throw "Timed out advancing Darktide from the title screen (keys sent: $($script:startupKeyAttempts['StateTitle']))."
 }
 
 $started = Get-Date

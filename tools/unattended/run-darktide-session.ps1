@@ -239,6 +239,7 @@ try {
         $advance = Start-Process -FilePath $powershell -WindowStyle Hidden -PassThru -ArgumentList @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             ('"' + (Join-Path $repoRoot 'tools\stereo\advance-darktide-to-hub.ps1') + '"'),
+            '-ActivateWhenIdleSeconds', $(if ($DirectStart) { 10 } else { 0 }),
             '-TimeoutSeconds', $StartTimeoutSeconds, '-GameExe', ('"' + $gameExe + '"'), '-GameProcessId', $game.Id) `
             -RedirectStandardOutput (Join-Path $OutputDirectory 'advance.log') `
             -RedirectStandardError (Join-Path $OutputDirectory 'advance-error.log')

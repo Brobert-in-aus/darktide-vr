@@ -6,7 +6,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path -LiteralPath $helper).Path, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 $names = @('Assert-DarktideStartupOwner', 'Get-DarktideStartupState',
-    'Wait-DarktideLogMatch', 'Send-DarktideKey')
+    'Wait-DarktideLogMatch', 'Send-DarktideKey', 'Test-DarktideActivation')
 foreach ($definition in $ast.FindAll({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
 }, $false)) {
@@ -52,6 +52,10 @@ try {
     $rejected = $false
     try { Assert-DarktideStartupOwner } catch { $rejected = $true }
     if (-not $rejected) { throw 'Process replacement did not stop startup automation.' }
+    if (Test-DarktideActivation -RequiredIdleSeconds 0 -IdleSeconds 999 -AlreadyActivated $false) { throw 'Activation is not off by default.' }
+    if (Test-DarktideActivation -RequiredIdleSeconds 10 -IdleSeconds 3 -AlreadyActivated $false) { throw 'The foreground was taken from an active user.' }
+    if (Test-DarktideActivation -RequiredIdleSeconds 10 -IdleSeconds 30 -AlreadyActivated $true) { throw 'The foreground was taken twice.' }
+    if (-not (Test-DarktideActivation -RequiredIdleSeconds 10 -IdleSeconds 30 -AlreadyActivated $false)) { throw 'An idle PC did not allow activation.' }
     'startup_advance=pass'
 } finally {
     Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
