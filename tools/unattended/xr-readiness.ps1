@@ -66,6 +66,7 @@ function Get-XrRuntimeProfile {
     switch ((Split-Path $Runtime -Leaf).ToLowerInvariant()) {
         'virtualdesktop-openxr.json' { return 'VDXR' }
         'steamxr_win64.json' { return 'SteamVR' }
+        'piopenxr_64.json' { return 'Pimax' }
         default { return 'unsupported' }
     }
 }
@@ -78,17 +79,30 @@ function Get-XrRuntimeProfile {
 #               ADB and no proximity override on a Frame; the proof that a
 #               headset is really there and rendering is the bounded XR smoke
 #               that the caller runs next, not a power dump.
+#   Pimax    -- the Pimax manifest present and pi_server alive. The headset is
+#               on its own cable, so as with SteamVR there is no Streamer, no
+#               ADB and no proximity override. pi_server runs whether or not
+#               the headset is awake; the bounded XR smoke is the proof here
+#               too.
 function Assert-XrReadiness {
     param([int] $StreamerCount, [string] $Runtime, [string[]] $PowerLines,
-          [int] $PowerExitCode, [int] $SteamVrServerCount)
+          [int] $PowerExitCode, [int] $SteamVrServerCount,
+          [int] $PimaxServerCount)
     # Not named $profile: that is a PowerShell automatic variable.
     $runtimeProfile = Get-XrRuntimeProfile -Runtime $Runtime
     if ($runtimeProfile -eq 'none' -or $runtimeProfile -eq 'unsupported') {
         throw ("The active OpenXR runtime is '$Runtime'. Select Virtual " +
-               'Desktop (VDXR) or SteamVR; no other runtime has been brought up here.')
+               'Desktop (VDXR), SteamVR or Pimax; no other runtime has been brought up here.')
     }
     if (-not (Test-Path -LiteralPath $Runtime -PathType Leaf)) {
         throw "The active OpenXR runtime manifest does not exist: $Runtime"
+    }
+    if ($runtimeProfile -eq 'Pimax') {
+        if ($PimaxServerCount -lt 1) {
+            throw ('Pimax is the active OpenXR runtime but pi_server is not ' +
+                   'running. Start the Pimax software with the headset connected.')
+        }
+        return
     }
     if ($runtimeProfile -eq 'SteamVR') {
         if ($SteamVrServerCount -lt 1) {
