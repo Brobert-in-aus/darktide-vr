@@ -32,6 +32,9 @@ void close_mapping(void*& mapping, void*& view) {
 }  // namespace
 
 bool valid_menu_pointer_state(const SharedMenuPointerState& state) {
+  if (!valid_input_source(state.source)) {
+    return false;
+  }
   if (state.scroll_steps < -4 || state.scroll_steps > 4) {
     return false;
   }

@@ -46,6 +46,7 @@
 #include "core/gameplay_input.h"
 #include "core/shared_head_pose.h"
 #include "core/shared_controller_state.h"
+#include "core/synthetic_input_gate.h"
 #include "core/shared_gameplay_aim_state.h"
 #include "core/shared_generated_frame_state.h"
 #include "core/shared_menu_pointer_state.h"
@@ -1335,6 +1336,23 @@ darktidevr::core::SharedMenuPointerStateReader&
 shared_menu_pointer_state_reader() {
   static darktidevr::core::SharedMenuPointerStateReader reader;
   return reader;
+}
+darktidevr::core::SyntheticInputGate& synthetic_input_gate() {
+  static darktidevr::core::SyntheticInputGate gate;
+  return gate;
+}
+std::uint64_t steady_now_ns() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+// Result of a read whose sample is synthetic and was not permitted. The
+// outputs are neutral. Lua's darktidevr_synthetic_lock.lua holds the same code.
+constexpr int kSyntheticInputBlocked = 4;
+bool synthetic_input_blocked(darktidevr::core::InputSource source) {
+  return source != darktidevr::core::InputSource::live &&
+         !synthetic_input_gate().admit(source, steady_now_ns());
 }
 darktidevr::core::GameplayInputMapper& gameplay_input_mapper() {
   static darktidevr::core::GameplayInputMapper mapper;
@@ -17823,6 +17841,13 @@ extern "C" __declspec(dllexport) unsigned long long
 dtvr_focused_trace_count() {
   return focused_trace_count.load(std::memory_order_relaxed);
 }
+// Opens the synthetic input lock for the next read of a synthetic sample, or
+// closes it. Lua calls this right before a read, with the answer it just got
+// from the game mode and the session (darktidevr_synthetic_lock.lua).
+extern "C" __declspec(dllexport) int dtvr_permit_synthetic_input(int allowed) {
+  synthetic_input_gate().permit(allowed == 1, steady_now_ns());
+  return 0;
+}
 int read_head_pose(float* values, unsigned long long* sequence,
                    unsigned long long* transport_generation) {
   if (!values || !sequence) {
@@ -17849,6 +17874,18 @@ int read_head_pose(float* values, unsigned long long* sequence,
     write_streamline_probe_log("HEAD_POSE_READ\tpresent_frame=%llu\tresult=0\tsequence=%llu\r\n",
         static_cast<unsigned long long>(present_count.load(std::memory_order_relaxed)),
         static_cast<unsigned long long>(sample.sequence));
+  }
+  // A synthetic head turns the aim and walks the character, so a locked one is
+  // level and still. It keeps its projection and sequence: the unattended run
+  // still renders. The body offset holds, because consumers integrate it.
+  static darktidevr::math::Vec3 last_admitted_body_offset{};
+  const bool blocked = synthetic_input_blocked(sample.source);
+  if (blocked) {
+    sample.pose = {};
+    sample.pose.orientation.w = 1.0F;
+    sample.body_follow_offset = last_admitted_body_offset;
+  } else {
+    last_admitted_body_offset = sample.body_follow_offset;
   }
   values[0] = sample.pose.position.x;
   values[1] = sample.pose.position.y;
@@ -17879,7 +17916,7 @@ int read_head_pose(float* values, unsigned long long* sequence,
   if (transport_generation) {
     *transport_generation = sample.transport_generation;
   }
-  return 0;
+  return blocked ? kSyntheticInputBlocked : 0;
 }
 extern "C" __declspec(dllexport) int dtvr_read_head_pose(
     float* values, unsigned long long* sequence) {
@@ -17903,6 +17940,14 @@ int read_controller_state(
   darktidevr::core::SharedControllerState sample{};
   if (!shared_controller_state_reader().read(sample)) {
     return 2;
+  }
+  const bool blocked = synthetic_input_blocked(sample.source);
+  if (blocked) {
+    for (auto& hand : sample.hands) {
+      hand = {};
+      hand.body_aim_pose.orientation.w = 1.0F;
+      hand.body_grip_pose.orientation.w = 1.0F;
+    }
   }
   // Gameplay consumes recenter-relative Darktide-basis poses. The absolute
   // OpenXR LOCAL poses remain in the shared mapping for the XR menu adapter.
@@ -17936,7 +17981,7 @@ int read_controller_state(
   if (transport_generation) {
     *transport_generation = sample.transport_generation;
   }
-  return 0;
+  return blocked ? kSyntheticInputBlocked : 0;
 }
 extern "C" __declspec(dllexport) int dtvr_read_controller_state(
     float* values, unsigned int* tracking_flags, unsigned int* buttons,
@@ -17965,6 +18010,11 @@ int read_menu_pointer_state(unsigned int* values,
   darktidevr::core::SharedMenuPointerState sample{};
   if (!shared_menu_pointer_state_reader().read(sample)) {
     return 2;
+  }
+  // Nothing is written: Lua then treats the pointer as absent, and takes the
+  // press counters as a new baseline once the pointer is admitted again.
+  if (synthetic_input_blocked(sample.source)) {
+    return kSyntheticInputBlocked;
   }
   values[0] = sample.active ? 1U : 0U;
   values[1] = sample.source_x;
@@ -18030,9 +18080,11 @@ static int read_mapped_controller_input(
           std::chrono::steady_clock::now().time_since_epoch())
           .count());
   constexpr std::uint64_t maximum_controller_age_ns = 100'000'000ULL;
-  const auto available =
+  const auto fresh =
       read_available && darktidevr::core::controller_state_is_fresh(
                             sample, now_ns, maximum_controller_age_ns);
+  const auto blocked = fresh && synthetic_input_blocked(sample.source);
+  const auto available = fresh && !blocked;
   const auto frame = available
                          ? mapper.update(sample, gameplay_active != 0)
                          : mapper.reset();
@@ -18054,7 +18106,8 @@ static int read_mapped_controller_input(
   }
   // Lua's pose observation may still have the previous generation. Signal the
   // button reader's own transition so its cancellation cannot finish a charge.
-  return !available ? 2 : frame.publisher_changed ? 3 : 0;
+  return blocked ? kSyntheticInputBlocked
+                 : !available ? 2 : frame.publisher_changed ? 3 : 0;
 }
 extern "C" __declspec(dllexport) int dtvr_read_gameplay_input(
     int gameplay_active, unsigned long long* pressed,

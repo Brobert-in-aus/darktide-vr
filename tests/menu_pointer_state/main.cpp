@@ -33,7 +33,11 @@ int main() {
     sample.primary_press_sequence = 11;
     sample.back_press_sequence = 12;
     sample.scroll_sequence = 13;
+    sample.source = InputSource::live;
     expect(valid_menu_pointer_state(sample), "Valid pointer was rejected");
+    auto unknown_source = sample;
+    unknown_source.source = static_cast<InputSource>(2);
+    expect(!valid_menu_pointer_state(unknown_source), "Unknown input source was accepted");
 
     SharedMenuPointerStateReader reader;
     SharedMenuPointerState read{};

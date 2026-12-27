@@ -1,4 +1,5 @@
 #include "core/gameplay_input.h"
+#include "core/synthetic_input_gate.h"
 
 #include <cmath>
 #include <iostream>
@@ -144,6 +145,30 @@ int main() {
     entry_mapper.update(entry,false);
     frame=entry_mapper.update(entry,true);
     expect(frame.pressed==0 && frame.held==0,"Menu return reactivated inherited controls");
+
+    {
+      SyntheticInputGate gate;
+      expect(!gate.admit(InputSource::synthetic, 1), "The gate must start closed");
+      expect(gate.admit(InputSource::live, 1), "The gate must never hold live input");
+      gate.permit(true, 1'000);
+      expect(gate.admit(InputSource::live, 1'001) &&
+                 gate.admit(InputSource::synthetic, 1'001),
+             "Live input must not spend the permit");
+      expect(!gate.admit(InputSource::synthetic, 1'002), "A permit is for one read");
+      gate.permit(true, 1'000);
+      gate.permit(false, 1'001);
+      expect(!gate.admit(InputSource::synthetic, 1'002), "A refusal must withdraw the permit");
+      gate.permit(true, 1'000);
+      expect(!gate.admit(InputSource::synthetic, 1'000 + SyntheticInputGate::kPermitLifetimeNs),
+             "An unused permit must expire");
+      expect(SharedControllerState{}.source == InputSource::synthetic,
+             "An unlabelled sample must count as synthetic");
+      expect(simulated_runtime_name("OpenXR Simulator Runtime") &&
+                 simulated_runtime_name("Meta XR SIMULATOR") &&
+                 !simulated_runtime_name("PimaxXR") &&
+                 !simulated_runtime_name("SteamVR/OpenXR"),
+             "Simulated runtime names were misread");
+    }
 
     std::cout << "gameplay_input.result=pass\n";
     return 0;

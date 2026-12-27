@@ -26,6 +26,7 @@
 #include "core/panel_pointer.h"
 #include "core/presentation_policy.h"
 #include "core/reticle_atlas.h"
+#include "core/input_source.h"
 #include "core/shared_controller_state.h"
 #include "core/shared_gameplay_aim_state.h"
 #include "core/shared_head_pose.h"
@@ -326,6 +327,14 @@ class OpenXrProbe {
               << XR_VERSION_MAJOR(properties.runtimeVersion) << '.'
               << XR_VERSION_MINOR(properties.runtimeVersion) << '.'
               << XR_VERSION_PATCH(properties.runtimeVersion) << '\n';
+    if (darktidevr::core::simulated_runtime_name(properties.runtimeName)) {
+      tracked_input_source_ = darktidevr::core::InputSource::synthetic;
+    }
+    std::cout << "openxr.input_source="
+              << (tracked_input_source_ == darktidevr::core::InputSource::live
+                      ? "live"
+                      : "synthetic")
+              << '\n';
 
     XrSystemGetInfo system_info{XR_TYPE_SYSTEM_GET_INFO};
     system_info.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -1368,6 +1377,9 @@ class OpenXrProbe {
     HANDLE menu_test_scroll_up_event{};
     HANDLE menu_test_scroll_down_event{};
     bool menu_test_primary_held{};
+    // Its press counters are cumulative, so one named test event makes the
+    // pointer synthetic for the rest of the session.
+    bool menu_test_used{};
     menu_input_injector =
         std::make_unique<darktidevr::harness::MenuInputInjector>(
             menu_input_title);
@@ -1971,6 +1983,12 @@ class OpenXrProbe {
           darktidevr::core::SharedHeadPoseSample pose_sample{};
           pose_sample.sequence = ++head_pose_sequence;
           pose_sample.recenter_generation = head_recenter_generation;
+          pose_sample.source =
+              synthetic_head_sweep || synthetic_body_inspection ||
+                      synthetic_neck_pivot_path || synthetic_roomscale_path ||
+                      synthetic_crouch_path
+                  ? darktidevr::core::InputSource::synthetic
+                  : tracked_input_source_;
           pose_sample.pose = delta;
           pose_sample.body_follow_offset = body_follow_offset;
           pose_sample.render_vertical_fov_radians =
@@ -4754,6 +4772,7 @@ class OpenXrProbe {
             hand.grip_tracking_flags = hand.body_grip_tracking_flags;
           }
         }
+        synthetic.state.source = darktidevr::core::InputSource::synthetic;
         if (!controller_writer_->publish(synthetic.state)) {
           throw std::runtime_error(
               "Shared controller state rejected synthetic sample");
@@ -4919,7 +4938,13 @@ class OpenXrProbe {
           const bool desktop_move =
               desktop_owns_pointer &&
               event.type == darktidevr::core::MenuPointerEventType::move;
-          if (enable_menu_input && !desktop_move &&
+          // Windows input goes to whatever the game is doing, past the lock
+          // the game keeps on synthetic input, so test controllers never
+          // reach it.
+          const bool synthetic_pointer =
+              synthetic_controller_path ||
+              tracked_input_source_ != darktidevr::core::InputSource::live;
+          if (enable_menu_input && !desktop_move && !synthetic_pointer &&
               menu_input_injector->dispatch(
                   event, menu_input_source_width,
                   menu_input_source_height)) {
@@ -4928,6 +4953,7 @@ class OpenXrProbe {
         }
       }
       if (enable_menu_test_controls) {
+        bool menu_test_scrolled{};
         if (WaitForSingleObject(menu_test_primary_down_event, 0) ==
             WAIT_OBJECT_0) {
           menu_test_primary_held = true;
@@ -4951,19 +4977,26 @@ class OpenXrProbe {
         if (WaitForSingleObject(menu_test_scroll_up_event, 0) ==
             WAIT_OBJECT_0) {
           shared_menu_scroll_steps = 1;
+          menu_test_scrolled = true;
           std::cout << "openxr.menu_test_event=scroll_up\n";
         }
         if (WaitForSingleObject(menu_test_scroll_down_event, 0) ==
             WAIT_OBJECT_0) {
           shared_menu_scroll_steps = -1;
+          menu_test_scrolled = true;
           std::cout << "openxr.menu_test_event=scroll_down\n";
         }
         shared_menu_primary_down =
             shared_menu_primary_down || menu_test_primary_held;
+        menu_test_used = menu_test_used || shared_menu_primary_down ||
+                         shared_menu_back_down || menu_test_scrolled;
       }
       {
         darktidevr::core::SharedMenuPointerState shared_pointer{};
         shared_pointer.sequence = ++menu_pointer_sequence;
+        shared_pointer.source = synthetic_controller_path || menu_test_used
+                                    ? darktidevr::core::InputSource::synthetic
+                                    : tracked_input_source_;
         shared_pointer.timestamp_ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 frame_start.time_since_epoch())
@@ -6272,6 +6305,7 @@ class OpenXrProbe {
     const auto sync_result = xrSyncActions(session_, &sync_info);
 
     darktidevr::core::SharedControllerState sample{};
+    sample.source = tracked_input_source_;
     sample.sequence = ++controller_sequence_;
     sample.timestamp_ns = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -6865,6 +6899,10 @@ class OpenXrProbe {
   std::uint32_t haptic_failures_logged_{};
   std::array<XrSpace, 2> aim_spaces_{XR_NULL_HANDLE, XR_NULL_HANDLE};
   std::array<XrSpace, 2> grip_spaces_{XR_NULL_HANDLE, XR_NULL_HANDLE};
+  // What the runtime's own head and controllers are. Every synthetic path
+  // below declares its samples synthetic whatever this says.
+  darktidevr::core::InputSource tracked_input_source_{
+      darktidevr::core::InputSource::live};
   std::unique_ptr<darktidevr::core::SharedControllerStateWriter>
       controller_writer_;
   std::uint64_t controller_sequence_{};

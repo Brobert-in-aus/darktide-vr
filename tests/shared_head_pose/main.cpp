@@ -68,6 +68,9 @@ int main(int argc, char** argv) {
     sample.render_frusta[0] = {-0.94F, 0.70F, -0.96F, 0.77F};
     sample.render_frusta[1] = {-0.70F, 0.94F, -0.96F, 0.77F};
     sample.floor_eye_height_metres = 1.68F;
+    sample.source = static_cast<darktidevr::core::InputSource>(2);
+    expect(!writer->publish(sample), "Unknown input source was accepted");
+    sample.source = darktidevr::core::InputSource::live;
     expect(writer->publish(sample), "Valid shared pose was rejected");
     darktidevr::core::SharedHeadPoseSample received{};
     expect(reader.read(received, &diagnostic), "Published shared pose was unreadable");
@@ -80,6 +83,7 @@ int main(int argc, char** argv) {
     expect(received.sequence == sample.sequence &&
                first_transport_generation != 0 &&
                received.recenter_generation == 3 &&
+               received.source == darktidevr::core::InputSource::live &&
                std::abs(received.pose.position.z - 0.3F) < 0.0001F &&
                std::abs(received.pose.orientation.w - 0.92387953F) < 0.0001F &&
                std::abs(received.render_vertical_fov_radians - 1.7F) < 0.0001F &&

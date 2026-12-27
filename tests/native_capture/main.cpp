@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 
 #include "core/shared_controller_state.h"
+#include "core/shared_head_pose.h"
 #include "core/shared_menu_pointer_state.h"
 #include "core/shared_gameplay_aim_state.h"
 
@@ -416,6 +417,7 @@ int wmain(int argc, wchar_t** argv) {
           "Versioned controller-state export must reject null output");
     }
     darktidevr::core::SharedControllerState controller_sample{};
+    controller_sample.source = darktidevr::core::InputSource::live;
     controller_sample.sequence = 42;
     controller_sample.timestamp_ns = 123456789;
     for (auto& hand : controller_sample.hands) {
@@ -472,6 +474,7 @@ int wmain(int argc, wchar_t** argv) {
           "Menu-pointer-state export must reject null output");
     }
     darktidevr::core::SharedMenuPointerState menu_sample{};
+    menu_sample.source = darktidevr::core::InputSource::live;
     menu_sample.sequence = 8;
     menu_sample.timestamp_ns = 456789;
     menu_sample.active = true;
@@ -639,6 +642,138 @@ int wmain(int argc, wchar_t** argv) {
           camera_held != 0 || camera_sequence != 0 || camera_generation != 0 || camera_stick[2] != 0) {
         throw std::runtime_error("Spectator reader admitted expired input");
       }
+    }
+    // Synthetic (test) input: every reader answers 4 with neutral input unless
+    // Lua permitted that one read.
+    {
+      const auto permit = reinterpret_cast<int (*)(int)>(
+          GetProcAddress(module, "dtvr_permit_synthetic_input"));
+      if (!permit) throw std::runtime_error("Missing synthetic input permit export");
+      const auto check = [](bool condition, const char* message) {
+        if (!condition) throw std::runtime_error(message);
+      };
+      using darktidevr::core::InputSource;
+      constexpr int blocked = 4;
+      darktidevr::core::SharedControllerStateWriter writer;
+      controller_sample.source = InputSource::synthetic;
+      controller_sample.hands[1].buttons = 0;
+      // Settles the publisher change, then rearms on a released trigger.
+      permit(1);
+      publish_gameplay(writer, 1, 0);
+      permit(1);
+      check(publish_gameplay(writer, 2, 0) == 0, "Permitted synthetic input was refused");
+      check(publish_gameplay(writer, 3, 1) == blocked && gameplay_pressed == 0 &&
+                gameplay_held == 0 && gameplay_sequence == 0,
+            "One permit admitted a second synthetic read");
+      permit(1);
+      publish_gameplay(writer, 4, 0);
+      controller_sample.hands[0].thumbstick_y = 1.0F;
+      permit(1);
+      check(publish_gameplay(writer, 5, 1) == 0 && (gameplay_pressed & 1ULL) &&
+                (gameplay_held & 1ULL) && gameplay_movement[1] > 0.5F,
+            "Permitted synthetic press did not arrive");
+      permit(0);
+      check(publish_gameplay(writer, 6, 1) == blocked && gameplay_held == 0 &&
+                gameplay_pressed == 0 && (gameplay_released & 1ULL) &&
+                gameplay_movement[0] == 0.0F && gameplay_movement[1] == 0.0F,
+            "A closed lock left a synthetic button or stick held");
+      permit(1);
+      check(publish_gameplay(writer, 7, 1) == 0 && gameplay_held == 0 &&
+                gameplay_pressed == 0,
+            "A button held through the lock fired when it opened again");
+      const auto read_poses = [&] {
+        return read_controller_state_v2(
+            controller_values, controller_tracking_flags, controller_buttons,
+            &controller_sequence, &controller_timestamp_ns,
+            &controller_transport_generation);
+      };
+      controller_sample.hands[1].buttons = darktidevr::core::controller_primary;
+      publish_gameplay(writer, 8, 1);
+      check(read_poses() == blocked && controller_sequence == 8,
+            "Synthetic controller poses were not blocked");
+      for (int hand = 0; hand < 2; ++hand) {
+        check(controller_buttons[hand] == 0 &&
+                  controller_tracking_flags[hand * 2] == 0 &&
+                  controller_tracking_flags[hand * 2 + 1] == 0,
+              "Blocked synthetic hands kept a button or tracking");
+        for (int i = 0; i < 18; ++i) {
+          const float neutral = i == 6 || i == 13 ? 1.0F : 0.0F;
+          check(controller_values[hand * 18 + i] == neutral,
+                "Blocked synthetic hands kept a pose, trigger, grip or stick");
+        }
+      }
+      permit(1);
+      check(read_poses() == 0 && controller_buttons[1] != 0 &&
+                controller_values[34] != 0.0F,
+            "Permitted synthetic controller poses were changed");
+      unsigned long long camera[4]{}, camera_generation{};
+      float camera_movement[2]{}, camera_stick[3]{};
+      check(read_spectator_input(1, &camera[0], &camera[1], &camera[2], &camera[3],
+                                 camera_movement, &camera_generation,
+                                 camera_stick) == blocked &&
+                camera[1] == 0 && camera_stick[0] == 0.0F && camera_stick[2] == 0.0F,
+            "Synthetic input reached the spectator camera");
+
+      menu_sample.source = InputSource::synthetic;
+      menu_sample.sequence = 9;
+      menu_sample.primary_press_sequence = 77;
+      menu_values[8] = 0xabcdefU;
+      check(menu_writer.publish(menu_sample) &&
+                read_menu_pointer_state_v3(menu_values, 13, &menu_sequence,
+                                           &menu_timestamp, &menu_generation) == blocked &&
+                menu_values[8] == 0xabcdefU,
+            "Synthetic menu pointer was not blocked");
+      permit(1);
+      check(read_menu_pointer_state_v3(menu_values, 13, &menu_sequence,
+                                       &menu_timestamp, &menu_generation) == 0 &&
+                menu_values[8] == 77,
+            "Permitted synthetic menu pointer was refused");
+
+      darktidevr::core::SharedHeadPoseWriter head_writer;
+      darktidevr::core::SharedHeadPoseSample head{};
+      head.sequence = 1;
+      head.recenter_generation = 1;
+      head.pose = {{0.0F, 0.38268343F, 0.0F, 0.92387953F}, {0.1F, -0.2F, 0.3F}};
+      head.body_follow_offset = {0.75F, 0.0F, -0.25F};
+      head.render_vertical_fov_radians = 1.7F;
+      head.render_aspect_ratio = 0.8888889F;
+      head.render_width = 2112;
+      head.render_height = 2304;
+      head.render_frusta[0] = {-0.94F, 0.70F, -0.96F, 0.77F};
+      head.render_frusta[1] = {-0.70F, 0.94F, -0.96F, 0.77F};
+      head.floor_eye_height_metres = 1.68F;
+      float head_values[25]{};
+      unsigned long long head_sequence{};
+      check(head_writer.publish(head) &&
+                read_head_pose(head_values, &head_sequence) == blocked &&
+                head_sequence == 1 && head_values[0] == 0.0F &&
+                head_values[2] == 0.0F && head_values[4] == 0.0F &&
+                head_values[6] == 1.0F && head_values[20] == 0.0F &&
+                head_values[7] > 1.0F && head_values[24] == 1.68F,
+            "A blocked synthetic head must be still and keep its projection");
+      permit(1);
+      check(read_head_pose(head_values, &head_sequence) == 0 &&
+                head_values[4] > 0.38F && head_values[20] == 0.75F,
+            "Permitted synthetic head pose was changed");
+      check(read_head_pose(head_values, &head_sequence) == blocked &&
+                head_values[4] == 0.0F && head_values[20] == 0.75F,
+            "The body offset jumped when the lock closed");
+
+      // Live input never needs a permit and never spends one.
+      permit(0);
+      head.source = controller_sample.source = menu_sample.source = InputSource::live;
+      head.sequence = 2;
+      menu_sample.sequence = 10;
+      check(head_writer.publish(head) && read_head_pose(head_values, &head_sequence) == 0 &&
+                head_values[4] > 0.38F,
+            "A closed lock changed a live head pose");
+      check(menu_writer.publish(menu_sample) &&
+                read_menu_pointer_state_v3(menu_values, 13, &menu_sequence,
+                                           &menu_timestamp, &menu_generation) == 0,
+            "A closed lock refused a live menu pointer");
+      check(publish_gameplay(writer, 9, 0) == 0 && publish_gameplay(writer, 10, 1) == 0 &&
+                (gameplay_pressed & 1ULL) && read_poses() == 0 && controller_buttons[1] != 0,
+            "A closed lock changed live controller input");
     }
     float ik_input[17]{0.0F, 0.0F, 1.5F, 0.45F, 0.35F, 1.25F,
                        0.25F, 0.1F, 0.8F, 0.0F, 1.0F, 0.0F,
