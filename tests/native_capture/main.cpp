@@ -14,7 +14,10 @@
 
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string_view>
 #include <stdexcept>
 
 using Microsoft::WRL::ComPtr;
@@ -78,6 +81,35 @@ void check_present_packing(ID3D12Device* device,
   swapchain.Reset();
   DestroyWindow(window);
 }
+
+// The launcher writes this file for every run without generated stereo. It asks
+// for nothing, so a driver the generated path does not know must not stop the
+// remaining hooks. The first case shows the strict contract still holds.
+void check_idle_ngx_flag(const std::filesystem::path& library) {
+  const auto root = std::filesystem::temp_directory_path() /
+      (L"darktidevr-idle-ngx-" + std::to_wstring(GetCurrentProcessId()));
+  const auto installs = [&](const wchar_t* name, const char* flag) {
+    const auto bin = root / name / L"bin";
+    std::filesystem::create_directories(bin);
+    const auto copy = bin / library.filename();
+    std::filesystem::copy_file(library, copy,
+        std::filesystem::copy_options::overwrite_existing);
+    std::ofstream(root / name / L"darktidevr_ngx_output_probe.flag") << flag;
+    const auto module = LoadLibraryW(copy.c_str());
+    const auto install = module ? reinterpret_cast<int (*)()>(
+                                      GetProcAddress(module, "dtvr_install"))
+                                : nullptr;
+    if (!install) throw std::runtime_error("Could not load the isolated DLL");
+    return install();
+  };
+  if (installs(L"strict", "[probe]\ngenerated_stereo=1\n") == 0) {
+    throw std::runtime_error("A requested probe must require its NGX runtime");
+  }
+  if (installs(L"idle", "[probe]\nwait_for_stereo=0\ncopy_output=0\n"
+                        "generated_stereo=0\nobserve_sr_inputs=0\n") != 0) {
+    throw std::runtime_error("An idle NGX flag must not stop the install");
+  }
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -85,6 +117,11 @@ int wmain(int argc, wchar_t** argv) {
     darktidevr::tests::isolate_transports();
     if (argc != 2 && argc != 3) {
       throw std::invalid_argument("Expected native capture DLL path");
+    }
+    if (argc == 3 && std::wstring_view(argv[2]) == L"--idle-ngx-flag") {
+      check_idle_ngx_flag(argv[1]);
+      std::cout << "native_capture.idle_ngx_flag=pass\n";
+      return 0;
     }
     const auto module = LoadLibraryW(argv[1]);
     if (!module) {

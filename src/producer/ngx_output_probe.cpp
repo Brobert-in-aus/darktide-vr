@@ -702,20 +702,24 @@ bool install_ngx_output_probe(HMODULE capture_module, NgxSrEyeContextReader cont
   // Play default when the flag is absent: publish generated stereo at stereo
   // submit with no output copy and no SR observation. A present file decides.
   const auto flag = directory + L"..\\darktidevr_ngx_output_probe.flag";
-  // An explicit flag keeps the strict contract (an unknown or missing NGX
-  // runtime fails the install); the play default tolerates a machine without
-  // DLSS by leaving generated stereo uninstalled.
+  // An explicit flag that asks for something keeps the strict contract (an
+  // unknown or missing NGX runtime fails the install). The play default, and a
+  // flag that turns everything off, leave the probe uninstalled instead.
   const bool explicit_flag = GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES;
   const bool wait_for_stereo = GetPrivateProfileIntW(L"probe", L"wait_for_stereo", 1, flag.c_str()) != 0;
   observe_sr_inputs = GetPrivateProfileIntW(L"probe", L"observe_sr_inputs", 0, flag.c_str()) != 0;
-  configure_ngx_output_copy(wait_for_stereo &&
-      GetPrivateProfileIntW(L"probe", L"copy_output", 0, flag.c_str()) != 0);
-  configure_generated_stereo(wait_for_stereo &&
-      GetPrivateProfileIntW(L"probe", L"generated_stereo", 1, flag.c_str()) != 0);
+  const bool copy_output =
+      GetPrivateProfileIntW(L"probe", L"copy_output", 0, flag.c_str()) != 0;
+  const bool generated_output =
+      GetPrivateProfileIntW(L"probe", L"generated_stereo", 1, flag.c_str()) != 0;
+  const bool runtime_required =
+      explicit_flag && (copy_output || generated_output || observe_sr_inputs);
+  configure_ngx_output_copy(wait_for_stereo && copy_output);
+  configure_generated_stereo(wait_for_stereo && generated_output);
   capture_window.configure(wait_for_stereo);
   runtime = GetModuleHandleW(L"_nvngx.dll");
   if (!runtime) {
-    if (!explicit_flag) {
+    if (!runtime_required) {
       configure_ngx_output_copy(false);
       configure_generated_stereo(false);
       capture_window.configure(false);
@@ -725,7 +729,7 @@ bool install_ngx_output_probe(HMODULE capture_module, NgxSrEyeContextReader cont
   }
   length = GetModuleFileNameW(runtime, path.data(), static_cast<DWORD>(path.size()));
   if (!length || length >= path.size() || !verified_runtime(std::wstring(path.data(), length))) {
-    if (!explicit_flag) {
+    if (!runtime_required) {
       runtime = nullptr;
       configure_ngx_output_copy(false);
       configure_generated_stereo(false);

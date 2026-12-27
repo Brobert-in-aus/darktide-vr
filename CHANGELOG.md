@@ -21,6 +21,8 @@ runtime package records the exact source revision alongside the version.
   generated frames even when the game had no use for it; it now does so only
   when the game can take it, and shows normal stereo otherwise. After you
   change Frame Generation, restart the game.
+- An NVIDIA driver the mod does not know no longer stops it from loading when
+  generated stereo is turned off.
 - The view no longer starts turned away when the headset was not worn while
   the game started: it recentres when you put the headset on, and again when
   you put it back on after it went to sleep.
