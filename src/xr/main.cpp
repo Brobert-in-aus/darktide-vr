@@ -7235,7 +7235,19 @@ std::wstring redirect_viewer_log() {
   return path;
 }
 
+// The installed viewer sits beside the game's proxy d3d12.dll, which the
+// application-folder search would load in place of the system one. The proxy
+// exports too little for OpenXR API layers (D3D11On12CreateDevice), so
+// xrCreateSession fails. d3d12.dll is delay-loaded and taken from System32
+// here; later loads by base name then resolve to this module.
+HMODULE load_system_d3d12() {
+  return LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
 int wmain(int argc, wchar_t** argv) {
+  // First, before anything can touch D3D12 or OpenXR.
+  const auto d3d12 = load_system_d3d12();
+  const auto d3d12_error = d3d12 ? ERROR_SUCCESS : GetLastError();
   try {
     const auto viewer_log = redirect_viewer_log();
     if (!viewer_log.empty()) {
@@ -7549,6 +7561,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     pair_driven_shared = shared_eyes && pair_driven_shared;
 
+    if (!d3d12) {
+      throw std::runtime_error("Cannot load d3d12.dll from System32, error " +
+                               std::to_string(d3d12_error));
+    }
+    std::wstring d3d12_path(32768, L'\0');
+    d3d12_path.resize(GetModuleFileNameW(d3d12, d3d12_path.data(), 32768));
+    std::wcout << L"openxr.d3d12_module=" << d3d12_path << L'\n';
     darktidevr::xr::RuntimeD3D11Diagnostics runtime_diagnostics(
         runtime_d3d11_diagnostics,probe_shared_import_adapters);
     OpenXrProbe openxr(!no_openxr, suggest_simple_profile, eye_extent_override);

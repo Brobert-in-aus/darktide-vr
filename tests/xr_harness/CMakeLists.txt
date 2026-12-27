@@ -153,6 +153,14 @@ if(BUILD_TESTING)
   set_tests_properties(d3d12_smoke d3d12_debug_resize PROPERTIES
     ENVIRONMENT "DARKTIDEVR_TEST_TRANSPORTS=1" RUN_SERIAL TRUE
     FAIL_REGULAR_EXPRESSION "openxr.active_runtime=;openxr.instance=created;openxr.session=created")
+  add_test(NAME xr_harness_system_d3d12
+    COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+      "${CMAKE_CURRENT_SOURCE_DIR}/validate-system-d3d12.ps1"
+      -Viewer "$<TARGET_FILE:darktidevr-xr-harness>"
+      -OpenXrLoader "$<TARGET_FILE:openxr_loader>"
+      -Proxy "$<TARGET_FILE:darktidevr_d3d12_bootstrap>")
+  set_tests_properties(xr_harness_system_d3d12 PROPERTIES TIMEOUT 30
+    ENVIRONMENT "DARKTIDEVR_TEST_TRANSPORTS=1" RUN_SERIAL TRUE)
   if(DARKTIDEVR_ENABLE_HEADSET_TESTS)
     add_test(NAME xr_projection_smoke
       COMMAND darktidevr-xr-harness --frames 30 --debug-layer
