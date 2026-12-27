@@ -1,6 +1,6 @@
 # Unattended Darktide session on the standard-mod install (the game starts the
-# viewer itself since 12 September 2026). Launches through Steam and the
-# Fatshark launcher, or directly with -DirectStart, advances to the requested scene with the mod's one-shot
+# viewer itself since 12 September 2026). Starts Darktide with the launcher's
+# own command, or through the launcher with -UseLauncher, advances to the requested scene with the mod's one-shot
 # requests, holds, then quits through the in-game Quit route (session control
 # flag) and records whether the game shut down cleanly.
 #
@@ -58,10 +58,10 @@ param(
     [string[]] $EyeReadbackAtSeconds = @(),
     # Kill a game that ignores both the quit request and the close message.
     [switch] $ForceStopOnTimeout,
-    # Start Darktide.exe with the launcher's own command instead of opening the
-    # launcher and clicking Play. Not for the first start after a game or driver
-    # update: the launcher rebuilds the shader cache then.
-    [switch] $DirectStart
+    # Open the Fatshark launcher and click Play instead of repeating its last
+    # command. Use it for the first start after a game or graphics driver update:
+    # the launcher checks the shader cache then. It also rewrites the window size.
+    [switch] $UseLauncher
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -99,8 +99,11 @@ if (-not (Test-SteamReady -ActiveProcess $steamProcess -SteamProcessIds @(Get-Pr
     throw 'Steam is not running with a signed-in user; start it first. Nothing was started.'
 }
 $startCommand = $null
-if ($DirectStart) {
+if (-not $UseLauncher) {
     $launcherLog = Join-Path $env:APPDATA 'Fatshark\Darktide\darktide_launcher.log'
+    if (-not (Test-Path -LiteralPath $launcherLog) -or (Get-Item -LiteralPath $launcherLog).LastWriteTime -lt (Get-Item -LiteralPath $gameExe).LastWriteTime) {
+        Write-Warning 'The launcher has not run since the game files changed; use -UseLauncher once.'
+    }
     $startCommand = Get-DirectStartCommand -GameExe $gameExe -LauncherLog $(if (Test-Path -LiteralPath $launcherLog) { Read-SharedText $launcherLog })
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
@@ -109,7 +112,7 @@ $flagsBefore = Get-FlagSnapshot $modRoot
 
 $summary = [ordered]@{
     schema_version = 2; run_folder = $OutputDirectory
-    start_mode = $(if ($DirectStart) { 'direct' } else { 'launcher' }); start_command = $startCommand
+    start_mode = $(if ($UseLauncher) { 'launcher' } else { 'direct' }); start_command = $startCommand
     scene = $Scene; hold_seconds = $HoldSeconds; end = $End
     external_viewer = [bool]$ExternalViewer; no_viewer = [bool]$NoViewer; synthetic_controller_path = [bool]$SyntheticControllerPath
     runtime_json = $RuntimeJson; request_files = @($RequestFiles.Keys)
@@ -215,12 +218,12 @@ try {
     $launchStart = Get-Date
     $summary.launched_utc = $launchStart.ToUniversalTime().ToString('o')
     $launched = $true
-    if ($DirectStart) {
-        Start-FromDesktop -FilePath $gameExe -Arguments $startCommand.arguments -WorkingDirectory (Split-Path $gameExe)
-    } else {
+    if ($UseLauncher) {
         Start-Process 'steam://rungameid/1361210'
         & (Join-Path $repoRoot 'tools\stereo\invoke-darktide-launcher-play.ps1') -GameRoot $GameRoot -TimeoutSeconds 300 |
             Out-File (Join-Path $OutputDirectory 'launcher-play.log') -Encoding utf8
+    } else {
+        Start-FromDesktop -FilePath $gameExe -Arguments $startCommand.arguments -WorkingDirectory (Split-Path $gameExe)
     }
     $deadline = (Get-Date).AddSeconds($StartTimeoutSeconds)
     do {
@@ -239,7 +242,7 @@ try {
         $advance = Start-Process -FilePath $powershell -WindowStyle Hidden -PassThru -ArgumentList @(
             '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             ('"' + (Join-Path $repoRoot 'tools\stereo\advance-darktide-to-hub.ps1') + '"'),
-            '-ActivateWhenIdleSeconds', $(if ($DirectStart) { 10 } else { 0 }),
+            '-ActivateWhenIdleSeconds', 10,
             '-TimeoutSeconds', $StartTimeoutSeconds, '-GameExe', ('"' + $gameExe + '"'), '-GameProcessId', $game.Id) `
             -RedirectStandardOutput (Join-Path $OutputDirectory 'advance.log') `
             -RedirectStandardError (Join-Path $OutputDirectory 'advance-error.log')
