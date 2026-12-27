@@ -74,6 +74,8 @@ Haptics.KINDS = {
     -- a notice when it finishes. A cancelled hold is not a finish.
     interaction_hum = {modes = {immersive = true}, amplitude = 0.2, duration_ms = 15},
     interaction_done = {modes = BOTH, notice = true, amplitude = 0.5, duration_ms = 35},
+    -- The recentre gesture was taken; in play nothing else shows it.
+    recenter = {modes = BOTH, notice = true, amplitude = 0.5, duration_ms = 60},
     -- Menus (VR pointer): a tick when the pointer moves onto a control, and a
     -- firmer one on click, enter or back.
     -- Both modes (worn, 15 September evening: Immersive wants them too).

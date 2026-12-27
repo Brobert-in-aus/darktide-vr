@@ -358,6 +358,7 @@ return {
                         },
                     },
                     mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_turning").widgets(),
+                    mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_keyboard_mouse").recenter_widget(),
                 },
             },
             {

@@ -35,7 +35,7 @@ return {
     keyboard_mouse_disable_controllers = {en = "Disable controllers"},
     keyboard_mouse_disable_controllers_description = {en = "On: the controllers do nothing, in menus or in play, and first-run calibration does not open by itself. Off: the controllers keep working alongside the keyboard and mouse, and both inputs add together."},
     keyboard_mouse_recenter_keybind = {en = "Recentre view"},
-    keyboard_mouse_recenter_keybind_description = {en = "Face the direction you are aiming from where you are sitting now, and reset the headset position. Default: Z."},
+    keyboard_mouse_recenter_keybind_description = {en = "Makes where you are and the way you face now the centre of the view. With controllers you can also hold both thumbstick clicks for one second, in menus and in play; your character keeps facing the same way. In keyboard and mouse play the view turns to where you are aiming. Default: Z."},
     keyboard_mouse_horizontal_only = {en = "Horizontal mouselook only"},
     keyboard_mouse_horizontal_only_description = {en = "On: vertical mouse movement moves the aim only to the edge of the deadzone, and you look up and down with your head. Off: moving further also tilts the view up and down, which many players find uncomfortable in VR."},
     keyboard_mouse_deadzone = {en = "Reticle deadzone (degrees)"},

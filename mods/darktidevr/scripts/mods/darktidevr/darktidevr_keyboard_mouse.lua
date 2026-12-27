@@ -15,6 +15,14 @@ local function wrap(angle) return (angle+math.pi)%TAU-math.pi end
 local function clamp(value, low, high) return math.max(low, math.min(high, value)) end
 KeyboardMouse.wrap = wrap
 
+-- The key works in every input mode, so it is not listed under the toggle,
+-- which hides what is below it while it is off. The setting keeps its old name:
+-- that is the saved key.
+function KeyboardMouse.recenter_widget()
+    return {setting_id="keyboard_mouse_recenter_keybind",type="keybind",default_value={"z"},
+        keybind_trigger="pressed",keybind_type="function_call",function_name="recenter_vr_view"}
+end
+
 -- With a KeyboardMouseOn file present the toggle's own title says the file
 -- holds the mode on, so a forgotten rename does not look like a broken toggle.
 function KeyboardMouse.widgets(switch_file)
@@ -24,8 +32,6 @@ function KeyboardMouse.widgets(switch_file)
     return {setting_id="keyboard_mouse_mode",type="checkbox",default_value=false,
         title=locked and "keyboard_mouse_mode_switch_on" or nil,
         tooltip=locked and "keyboard_mouse_mode_switch_on_description" or nil,sub_widgets={
-        {setting_id="keyboard_mouse_recenter_keybind",type="keybind",default_value={"z"},
-            keybind_trigger="pressed",keybind_type="function_call",function_name="recenter_vr_view"},
         {setting_id="keyboard_mouse_disable_controllers",type="checkbox",default_value=true},
         {setting_id="keyboard_mouse_horizontal_only",type="checkbox",default_value=true},
         {setting_id="keyboard_mouse_deadzone",type="numeric",default_value=15,range={0,40},
@@ -242,7 +248,7 @@ function KeyboardMouse.detect_switch(mod, finder, files)
 end
 
 function KeyboardMouse.install(mod, finder)
-    local api = {state={camera_pitch=0}, recenter_requests=0,
+    local api = {state={camera_pitch=0},
         roll_for=KeyboardMouse.melee_roll,
         melee_direction=KeyboardMouse.melee_direction,
         swing_basis=KeyboardMouse.swing_basis,

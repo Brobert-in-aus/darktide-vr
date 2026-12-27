@@ -2993,6 +2993,15 @@ local function apply_head_tracking(clean_position, clean_rotation)
         if presentation.keyboard_mouse_enabled() and not presentation.hub_third_person_active() then
             controller_observation.keyboard_mouse_recenter_pending = true
         end
+        -- Controllers: the head's yaw is about to be measured from a new
+        -- reference. The yaw it had in the old one turns the room anchor by
+        -- the difference below, so the character, the view and both hands keep
+        -- the heading they had. Only with a sample from this same scene.
+        if not presentation.keyboard_mouse_enabled() and not presentation.hub_third_person_active() and
+                controller_observation.physical_head_yaw_in_scene then
+            controller_observation.controller_recenter_from_yaw =
+                controller_observation.physical_head_yaw
+        end
         controller_observation.body_ik_neck_unit = nil
         controller_observation.body_ik_neck_generation = nil
         controller_observation.body_ik_neck_baseline_raw = nil
@@ -3238,6 +3247,25 @@ local function apply_head_tracking(clean_position, clean_rotation)
     )
     controller_observation.physical_head_yaw =
         Quaternion.yaw(head_rotation)
+    controller_observation.physical_head_yaw_in_scene = active_base_rotation ~= nil
+    if controller_observation.controller_recenter_from_yaw and active_base_rotation then
+        local turn = presentation.view_recenter_module.anchor_turn(
+            controller_observation.controller_recenter_from_yaw,
+            controller_observation.physical_head_yaw)
+        local rotation = Quaternion.axis_angle(Vector3.up(), turn)
+        active_base_rotation:store(Quaternion.multiply(rotation, active_base_rotation:unbox()))
+        -- A cinematic keeps the game camera's yaw; it picks the anchor up when
+        -- it ends. Otherwise this frame's view and hands use it already.
+        if not presentation.cinematic_stereo_active() then
+            clean_rotation = Quaternion.multiply(rotation, clean_rotation)
+            controller_observation.body_anchor_qx, controller_observation.body_anchor_qy,
+                controller_observation.body_anchor_qz, controller_observation.body_anchor_qw =
+                    Quaternion.to_elements(clean_rotation)
+        end
+        mod:info("DARKTIDEVR_VIEW recenter anchor_turn=%.4f generation=%d", turn,
+            controller_observation.head_recenter_generation)
+    end
+    controller_observation.controller_recenter_from_yaw = nil
     if controller_observation.keyboard_mouse_recenter_pending and active_base_rotation and
             presentation.hub_third_person_active() then
         -- The fallback request (an older viewer) in the third-person hub faces
@@ -4183,6 +4211,7 @@ local function setup(manager)
     active_base_rotation = QuaternionBox(
         Quaternion.axis_angle(Vector3.up(), base_yaw)
     )
+    controller_observation.physical_head_yaw_in_scene = false
     -- CameraManager is also present on the title screen. Only gameplay owns
     -- this generic stereo path; character select is signalled separately by
     -- setup_ui_stereo, and title/loading remain on the spatial flat panel.
@@ -6218,6 +6247,9 @@ presentation.keyboard_mouse = mod:io_dofile(
 function presentation.keyboard_mouse_enabled()
     return presentation.keyboard_mouse.enabled()
 end
+presentation.recenter_requests = 0
+presentation.view_recenter_module = mod:io_dofile(
+    "darktidevr/scripts/mods/darktidevr/darktidevr_view_recenter")
 -- Controllers are ignored only when keyboard and mouse mode disables them;
 -- otherwise both inputs add together, conflicts included.
 function presentation.controllers_disabled()
@@ -6466,7 +6498,7 @@ end
 function presentation.publish_input_preferences()
     local keyboard_mouse = presentation.keyboard_mouse_enabled()
     local controllers_disabled = presentation.controllers_disabled()
-    local requests = presentation.keyboard_mouse.recenter_requests
+    local requests = presentation.recenter_requests
     if presentation.input_preferences_keyboard_mouse == keyboard_mouse and
             presentation.input_preferences_controllers_disabled == controllers_disabled and
             presentation.input_preferences_requests == requests then return true end
@@ -6489,16 +6521,65 @@ presentation.keyboard_mouse.on_mode_changed = function(enabled, controllers_disa
         controllers_disabled and "disabled" or "enabled")
     presentation.publish_input_preferences()
 end
--- Recentre view keybind: the viewer recentres the headset (position and
--- facing), and the new recenter generation turns the view onto the aim. An
--- older viewer without the request turns the view onto the aim directly.
-mod.recenter_vr_view = function()
-    if not presentation.keyboard_mouse_enabled() then return end
-    presentation.keyboard_mouse.recenter_requests = presentation.keyboard_mouse.recenter_requests + 1
-    if not presentation.publish_input_preferences() then
+-- Recentre view: the viewer recentres the headset (position and facing) and
+-- raises the recenter generation. In keyboard and mouse play that turns the
+-- view onto the aim; with controllers the character keeps its heading and only
+-- the reference moves. True when the viewer was asked. An older capture library
+-- cannot ask: keyboard and mouse then turns the view onto the aim directly.
+function presentation.request_view_recenter(source)
+    presentation.recenter_requests = presentation.recenter_requests + 1
+    local published = presentation.publish_input_preferences()
+    if not published and presentation.keyboard_mouse_enabled() then
         controller_observation.keyboard_mouse_recenter_pending = true
     end
-    mod:info("DARKTIDEVR_KBM recenter_requested count=%d", presentation.keyboard_mouse.recenter_requests)
+    mod:info("DARKTIDEVR_VIEW recenter_requested source=%s count=%d published=%s", tostring(source),
+        presentation.recenter_requests, tostring(published))
+    return published
+end
+-- The Recentre view key, in every input mode. The mod framework fires keys
+-- while the player types in chat; a controller player never had this key, so
+-- there a letter in a message must not move the view.
+mod.recenter_vr_view = function()
+    local ui = Managers and Managers.ui
+    if not presentation.keyboard_mouse_enabled() and ui and ui.chat_using_input and
+            ui:chat_using_input() then return end
+    presentation.request_view_recenter("key")
+end
+-- The controllers' clicks and sticks for the recentre gesture, read here
+-- because gameplay refreshes its own copy only while stereo runs, not on flat
+-- screens. Own buffers, so a read between two camera updates cannot replace
+-- the sample those are working from.
+function presentation.read_recenter_controls()
+    if not ui_native_capture or presentation.keyboard_mouse_enabled() then return nil end
+    local buffers = presentation.recenter_buffers
+    if not buffers then
+        local ffi = Mods and Mods.lua and Mods.lua.ffi
+        if not ffi then return nil end
+        buffers = {values = ffi.new("float[36]"), flags = ffi.new("unsigned int[4]"),
+            buttons = ffi.new("unsigned int[2]"), sequence = ffi.new("unsigned long long[1]"),
+            timestamp_ns = ffi.new("unsigned long long[1]")}
+        presentation.recenter_buffers = buffers
+    end
+    if ui_native_capture.dtvr_read_controller_state(buffers.values, buffers.flags, buffers.buttons,
+            buffers.sequence, buffers.timestamp_ns) ~= 0 then return nil end
+    local frequency = tonumber(ui_native_capture.dtvr_qpc_frequency())
+    if not (frequency > 0) or tonumber(ui_native_capture.dtvr_qpc_ticks()) * 1000000000 / frequency -
+            tonumber(buffers.timestamp_ns[0]) > 250000000 then return nil end
+    local values, buttons = buffers.values, buffers.buttons
+    -- Bit 2 of a hand's buttons is its stick click (shared_controller_state.h).
+    return {left = bit.band(tonumber(buttons[0]), 4) ~= 0, right = bit.band(tonumber(buttons[1]), 4) ~= 0,
+        left_x = tonumber(values[16]), left_y = tonumber(values[17]),
+        right_x = tonumber(values[34]), right_y = tonumber(values[35])}
+end
+presentation.view_recenter = presentation.view_recenter_module.install(
+    presentation.read_recenter_controls, presentation.request_view_recenter, function()
+        if presentation.haptics then pcall(presentation.haptics.pulse, "both", "recenter") end
+    end)
+-- The gameplay channels without the two stick clicks while they are the gesture.
+function presentation.gameplay_buttons()
+    local held = tonumber(controller_observation.gameplay_held[0])
+    if presentation.keyboard_mouse_enabled() then return held end
+    return presentation.view_recenter.filter(held, controller_observation)
 end
 
 function presentation.apply_controller_turning(main_t,exclusive_stick)
@@ -6876,9 +6957,10 @@ function presentation.inject_gameplay_input(self, main_t, input)
         profile.section("input.tag_gesture", presentation.tag_gesture.apply, player_unit,
             controller_observation.gameplay_input_active and game_mode_name~="hub", main_t)
     end
+    local gameplay_buttons=presentation.gameplay_buttons()
     local exclusive_stick=profile.section("input.communication",presentation.communication_input.sample,self,player_unit,input,
         controller_observation.gameplay_input_active,
-        tonumber(controller_observation.gameplay_held[0]),game_mode_name,active_world)
+        gameplay_buttons,game_mode_name,active_world)
     -- The radial owns the stick while it is open, as the comms wheel does.
     if presentation.item_radial and presentation.item_radial.open() then exclusive_stick=true end
     presentation.apply_controller_turning(main_t,exclusive_stick)
@@ -6906,7 +6988,7 @@ function presentation.inject_gameplay_input(self, main_t, input)
     if type(support_request)=='table' then support_request.now=main_t end
     local pressed, held, released = profile.section("input.bindings",presentation.controller_bindings.sample,
         controller_observation.gameplay_input_active,
-        tonumber(controller_observation.gameplay_held[0]),
+        gameplay_buttons,
         controller_observation.right_stick_x,controller_observation.right_stick_y,
         controller_observation.right_aim_usable,
         controller_observation.last_transport_generation, game_mode_name,support_request,exclusive_stick)
@@ -15654,8 +15736,9 @@ mod:io_dofile(
             presentation.read_head_pose() ~= 0 then
         return nil
     end
-    controller_observation.head_recenter_generation = math.floor(
-        tonumber(head_pose_values[23]) + 0.5)
+    -- The generation stays in the sample. Stored as the one gameplay last saw,
+    -- it hid a recentre made during calibration from the camera update, which
+    -- then never turned the room anchor for it.
     return head_pose_values
 end, function()
     if not ui_native_capture or not controller_observation.values or
@@ -15696,7 +15779,7 @@ end, function()
     controller_observation.right_trigger =
         tonumber(controller_observation.values[32])
     return true
-end)
+end, function() return presentation.request_view_recenter("calibration") end)
 
 presentation.projection_math = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_projection_math"
@@ -15714,8 +15797,9 @@ presentation.melee_preview = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_melee_preview_display"
 ).install(mod, presentation, controller_observation)
 
-mod.update = function()
+mod.update = function(dt)
     presentation.melee_preview.update()
+    presentation.view_recenter.update(dt)
     if presentation.viewer then
         presentation.viewer.update()
     end
