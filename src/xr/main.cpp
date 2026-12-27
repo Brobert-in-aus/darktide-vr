@@ -179,6 +179,35 @@ inline constexpr const char* kFrameControllerExtensionName =
 inline constexpr const char* kFrameControllerProfilePath =
     "/interaction_profiles/valve/frame_controller_valve";
 
+// What the runtime's optics are, from one valid pair of located views: each
+// eye's own frustum, the angle between the two eye orientations (0 on parallel
+// displays) and the distance between the eyes.
+void report_view_geometry(const std::vector<XrView>& views) {
+  if (views.size() != 2) return;
+  constexpr float kDegrees = 180.0F / 3.14159265358979323846F;
+  for (std::size_t eye = 0; eye < views.size(); ++eye) {
+    const auto& fov = views[eye].fov;
+    std::cout << "openxr.view_fov eye=" << eye
+              << " left_deg=" << fov.angleLeft * kDegrees
+              << " right_deg=" << fov.angleRight * kDegrees
+              << " up_deg=" << fov.angleUp * kDegrees
+              << " down_deg=" << fov.angleDown * kDegrees << '\n';
+  }
+  const auto& left = views[0].pose;
+  const auto& right = views[1].pose;
+  const auto cant = darktidevr::math::angle_between(
+      {left.orientation.x, left.orientation.y, left.orientation.z,
+       left.orientation.w},
+      {right.orientation.x, right.orientation.y, right.orientation.z,
+       right.orientation.w});
+  const auto dx = right.position.x - left.position.x;
+  const auto dy = right.position.y - left.position.y;
+  const auto dz = right.position.z - left.position.z;
+  std::cout << "openxr.view_geometry cant_deg=" << cant * kDegrees
+            << " eye_separation_mm="
+            << std::sqrt(dx * dx + dy * dy + dz * dz) * 1000.0F << '\n';
+}
+
 class OpenXrProbe {
  public:
   explicit OpenXrProbe(
@@ -570,6 +599,7 @@ class OpenXrProbe {
         views_.size(), {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW});
     std::uint32_t submitted_frames{};
     std::uint32_t not_rendered_frames{};
+    bool view_geometry_reported{};
     const auto xr_start = std::chrono::steady_clock::now();
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
       const char* billboard_capture_label = nullptr;
@@ -611,6 +641,10 @@ class OpenXrProbe {
         submit_layer = located_count == located_views.size() &&
                        (view_state.viewStateFlags & valid_flags) == valid_flags &&
                        located_views_have_usable_fov();
+        if (submit_layer && !view_geometry_reported) {
+          view_geometry_reported = true;
+          report_view_geometry(located_views);
+        }
         if (submit_layer && synthetic_billboard_sweep) {
           const auto synthetic =
               darktidevr::harness::synthetic_head_path_sample(frame, {});
