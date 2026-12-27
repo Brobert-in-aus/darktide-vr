@@ -1,5 +1,11 @@
 # Native original-frame ring candidate
 
+Since the packed-present fix the ring is built without a flag. It publishes when
+the present is one eye wide, which is the case whenever the game's FidelityFX
+swapchain wrapper is absent. `enabled=0` turns it off. The first publisher keeps
+the shared names, so a change of Frame Generation needs a game restart. The text
+below describes the original opt-in trial.
+
 The [descriptor-copy candidate](DESCRIPTOR-COPY-DEMAND-2026-09-11.md) raises game
 Present rate from about 75 to 93 per second, but the single-slot native handoff
 publishes only about 53 stereo pairs. A 72 FPS cap restores roughly 72 delivered

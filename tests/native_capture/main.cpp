@@ -5,6 +5,7 @@
 #include "../isolated_transports.h"
 #include <Windows.h>
 #include <d3d12.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include "core/shared_controller_state.h"
@@ -18,10 +19,71 @@
 
 using Microsoft::WRL::ComPtr;
 
+namespace {
+// Darktide 1.14 reaches DXGI through Streamline alone unless its FidelityFX
+// swapchain wrapper is on. A packed width is then visible to the engine, which
+// lit only the left half of each eye. Both callers resize one real swapchain.
+void check_present_packing(ID3D12Device* device,
+                           int (*set_render_extent)(unsigned long long,
+                                                    unsigned int),
+                           const wchar_t* wrapper_path) {
+  const auto window =
+      CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 640, 640, nullptr,
+                      nullptr, GetModuleHandleW(nullptr), nullptr);
+  D3D12_COMMAND_QUEUE_DESC queue_description{};
+  ComPtr<ID3D12CommandQueue> queue;
+  ComPtr<IDXGIFactory4> factory;
+  ComPtr<IDXGISwapChain1> swapchain;
+  DXGI_SWAP_CHAIN_DESC1 description{};
+  description.Width = description.Height = 640;
+  description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  description.SampleDesc.Count = 1;
+  description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  description.BufferCount = 2;
+  description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  if (!window ||
+      FAILED(device->CreateCommandQueue(&queue_description,
+                                        IID_PPV_ARGS(&queue))) ||
+      FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
+      FAILED(factory->CreateSwapChainForHwnd(queue.Get(), window, &description,
+                                             nullptr, nullptr, &swapchain))) {
+    throw std::runtime_error("Could not create the packing test swapchain");
+  }
+  const auto width = [&] {
+    DXGI_SWAP_CHAIN_DESC1 current{};
+    return SUCCEEDED(swapchain->GetDesc1(&current)) ? current.Width : 0U;
+  };
+  if (set_render_extent(1000, 800) != 0 ||
+      FAILED(swapchain->ResizeBuffers(0, 1000, 800, DXGI_FORMAT_UNKNOWN, 0)) ||
+      width() != 1000) {
+    throw std::runtime_error(
+        "A present the engine reads back must stay one eye wide");
+  }
+  const auto wrapper = LoadLibraryW(wrapper_path);
+  const auto wrapped_resize =
+      wrapper ? reinterpret_cast<HRESULT (*)(IDXGISwapChain*, UINT, UINT)>(
+                    GetProcAddress(wrapper, "fixture_resize_buffers"))
+              : nullptr;
+  const auto wrapped_result =
+      wrapped_resize ? wrapped_resize(swapchain.Get(), 1000, 800) : E_NOINTERFACE;
+  if (FAILED(wrapped_result) || width() != 2000) {
+    std::cerr << "wrapped resize result=0x" << std::hex << wrapped_result
+              << std::dec << " width=" << width() << '\n';
+    throw std::runtime_error(
+        "A resize through the engine's wrapper must still pack both eyes");
+  }
+  if (set_render_extent(0, 0) != 0) {
+    throw std::runtime_error("Could not restore the render extent");
+  }
+  swapchain.Reset();
+  DestroyWindow(window);
+}
+}  // namespace
+
 int wmain(int argc, wchar_t** argv) {
   try {
     darktidevr::tests::isolate_transports();
-    if (argc != 2) {
+    if (argc != 2 && argc != 3) {
       throw std::invalid_argument("Expected native capture DLL path");
     }
     const auto module = LoadLibraryW(argv[1]);
@@ -625,6 +687,9 @@ int wmain(int argc, wchar_t** argv) {
     upload_buffer.Reset();
     if (!registry->records_locked().empty()) {
       throw std::runtime_error("Destroyed buffers must leave no registry records");
+    }
+    if (argc > 2) {
+      check_present_packing(device.Get(), set_render_extent, argv[2]);
     }
     unsigned long long stage_values[6]{};
     if (take_gpu_stage_profile(-1, stage_values) != 1 ||

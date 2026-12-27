@@ -108,6 +108,7 @@ using SlDlssGSetOptionsFn = int (*)(const void*, const void*);
 HMODULE native_capture_module{};
 // Created only before hook enablement for an explicit native-only ring trial.
 std::unique_ptr<darktidevr::producer::NativeOriginalRing> native_original_ring;
+std::atomic<bool> native_original_ring_owner{};
 INIT_ONCE dxc_reflection_once = INIT_ONCE_STATIC_INIT;
 HMODULE dxcompiler_module{};
 DxcCreateInstanceProc dxc_create_instance{};
@@ -1244,6 +1245,19 @@ std::atomic<UINT> camera_input_height{2160};
 std::atomic<bool> swapchain_render_extent_enabled{};
 // Engine-facing extent stays per-eye; only DXGI allocation uses packed width.
 std::atomic<UINT> swapchain_present_width{1920};
+std::atomic<std::uintptr_t> engine_wrapped_swapchain{};
+// Decided at each resize; undecided until the first one at the eye extent.
+enum class PresentLayout { undecided, one_eye, packed };
+std::atomic<PresentLayout> present_layout{PresentLayout::undecided};
+// Generated stereo needs the packed present. Without it the native ring
+// publishes the eyes, and the frame generation inputs are not collected.
+// The two publishers share object names, so the first one keeps the session.
+bool native_stereo_session() {
+  if (native_original_ring_owner.load(std::memory_order_acquire)) return true;
+  return streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) &&
+      swapchain_render_extent_enabled.load(std::memory_order_acquire) &&
+      present_layout.load(std::memory_order_acquire) == PresentLayout::one_eye;
+}
 std::atomic<UINT> swapchain_render_width{1920};
 std::atomic<UINT> swapchain_render_height{2160};
 std::atomic<bool> swapchain_resize_nudge_pending{};
@@ -11328,7 +11342,7 @@ void STDMETHODCALLTYPE execute_command_lists_hook(
     }
     // Snapshot progress must not depend on the short native-Present log burst.
     // Slow startup or opening a menu can exhaust that burst before gameplay.
-    if (requested_eye >= 0 &&
+    if (requested_eye >= 0 && !native_stereo_session() &&
         streamline_input_snapshot_probe_requested.load(
             std::memory_order_acquire)) {
       schedule_streamline_input_snapshot(
@@ -11355,16 +11369,21 @@ void STDMETHODCALLTYPE execute_command_lists_hook(
   if (requested_eye >= 0 && completed_back_buffer) {
     end_gpu_eye_profile(requested_eye, queue);
     if (native_original_ring &&
-        !darktidevr::producer::generated_stereo_enabled() &&
+        darktidevr::producer::native_original_ring_selected(
+            native_stereo_session(), streamline_persistent_requested.load(),
+            darktidevr::producer::generated_stereo_enabled()) &&
         current_presentation_mode.load(std::memory_order_relaxed) == 1 &&
         named_eye_final_index(completed_back_buffer.Get()) == requested_eye) {
       // This publication is independent of the legacy single-slot admission.
       // Retain that channel for dimensions, menu transitions and fallback.
-      (void)native_original_ring->capture(queue, original_execute_command_lists,
-          completed_back_buffer.Get(), completed_source_state,
-          static_cast<unsigned>(requested_eye),
-          {present_count.load(std::memory_order_relaxed), requested_pose_sequence,
-           current_gameplay_generation.load(std::memory_order_acquire)});
+      if (native_original_ring->capture(queue, original_execute_command_lists,
+              completed_back_buffer.Get(), completed_source_state,
+              static_cast<unsigned>(requested_eye),
+              {present_count.load(std::memory_order_relaxed), requested_pose_sequence,
+               current_gameplay_generation.load(std::memory_order_acquire)}) ==
+          darktidevr::producer::NativeOriginalRing::Result::published) {
+        native_original_ring_owner.store(true, std::memory_order_release);
+      }
     }
     std::uint64_t ready_before{};
     {
@@ -11472,9 +11491,9 @@ void log_swapchain_extent_query(const char* api, const void* caller,
       static_cast<unsigned long long>(width), height);
 }
 
-bool engine_eye_backbuffer_caller(const void* caller) {
-  if (!streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) ||
-      !swapchain_render_extent_enabled.load(std::memory_order_acquire)) return false;
+// The FidelityFX swapchain wrapper is the only place the engine's backbuffer
+// queries can be told apart from Streamline's and DXGI's own.
+bool engine_backbuffer_wrapper(const void* caller) {
   HMODULE module{};
   wchar_t path[MAX_PATH]{};
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -11486,6 +11505,55 @@ bool engine_eye_backbuffer_caller(const void* caller) {
       L"amd_fidelityfx_framegeneration_dx12.dll") == 0;
 }
 
+void note_engine_backbuffer_wrapper(const IDXGISwapChain* swapchain,
+                                    const void* caller) {
+  if (streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) &&
+      engine_backbuffer_wrapper(caller)) {
+    engine_wrapped_swapchain.store(reinterpret_cast<std::uintptr_t>(swapchain),
+                                   std::memory_order_release);
+  }
+}
+
+bool engine_eye_backbuffer_caller(const void* caller) {
+  return streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) &&
+      swapchain_render_extent_enabled.load(std::memory_order_acquire) &&
+      engine_backbuffer_wrapper(caller);
+}
+
+// The engine creates the FidelityFX wrapper only for some settings. Otherwise
+// it reaches DXGI through Streamline alone, nothing hides a packed width from
+// it, and the present stays one eye wide. A resize is rare enough for a stack
+// walk, which also sees past other DXGI hooks such as the Steam overlay's.
+UINT swapchain_resize_width(const IDXGISwapChain* swapchain) {
+  const bool requested =
+      streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire);
+  bool isolated = requested &&
+      engine_wrapped_swapchain.load(std::memory_order_acquire) ==
+          reinterpret_cast<std::uintptr_t>(swapchain);
+  if (requested && !isolated) {
+    std::array<void*, 32> frames{};
+    const auto count = CaptureStackBackTrace(
+        0, static_cast<DWORD>(frames.size()), frames.data(), nullptr);
+    isolated = std::any_of(frames.begin(), frames.begin() + count,
+                           engine_backbuffer_wrapper);
+  }
+  const auto width = darktidevr::core::streamline_resize_width(
+      camera_input_width.load(std::memory_order_relaxed), requested, isolated);
+  swapchain_present_width.store(width, std::memory_order_relaxed);
+  present_layout.store(requested && isolated ? PresentLayout::packed
+                                             : PresentLayout::one_eye,
+                       std::memory_order_release);
+  write_streamline_probe_log(
+      "PRESENT_PACKING\trequested=%u\tengine_isolated=%u\tpresent_width=%u\r\n",
+      requested ? 1U : 0U, isolated ? 1U : 0U, width);
+  return width;
+}
+
+// Whether the engine really draws into a private eye-sized backbuffer.
+bool engine_backbuffer_packed() {
+  return present_layout.load(std::memory_order_acquire) == PresentLayout::packed;
+}
+
 bool engine_eye_backbuffer_extent(UINT width, UINT height) {
   return width == swapchain_present_width.load(std::memory_order_relaxed) &&
       height == swapchain_render_height.load(std::memory_order_relaxed) &&
@@ -11495,6 +11563,7 @@ bool engine_eye_backbuffer_extent(UINT width, UINT height) {
 HRESULT STDMETHODCALLTYPE swapchain_get_buffer_hook(IDXGISwapChain* swapchain,
                                                     UINT index, REFIID iid, void** object) {
   const auto result = original_swapchain_get_buffer(swapchain, index, iid, object);
+  note_engine_backbuffer_wrapper(swapchain, _ReturnAddress());
   if (SUCCEEDED(result) && object && *object &&
       streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire)) {
     ComPtr<ID3D12Resource> resource;
@@ -11539,6 +11608,7 @@ HRESULT STDMETHODCALLTYPE swapchain_get_buffer_hook(IDXGISwapChain* swapchain,
 HRESULT STDMETHODCALLTYPE swapchain_get_desc_hook(IDXGISwapChain* swapchain,
                                                   DXGI_SWAP_CHAIN_DESC* description) {
   const auto result = original_swapchain_get_desc(swapchain, description);
+  note_engine_backbuffer_wrapper(swapchain, _ReturnAddress());
   if (SUCCEEDED(result) && description) {
     log_swapchain_extent_query("GetDesc", _ReturnAddress(), swapchain, UINT_MAX,
                               description->BufferDesc.Width, description->BufferDesc.Height);
@@ -11554,6 +11624,7 @@ HRESULT STDMETHODCALLTYPE swapchain_get_desc_hook(IDXGISwapChain* swapchain,
 HRESULT STDMETHODCALLTYPE swapchain_get_desc1_hook(IDXGISwapChain1* swapchain,
                                                    DXGI_SWAP_CHAIN_DESC1* description) {
   const auto result = original_swapchain_get_desc1(swapchain, description);
+  note_engine_backbuffer_wrapper(swapchain, _ReturnAddress());
   if (SUCCEEDED(result) && description && engine_eye_backbuffer_caller(_ReturnAddress()) &&
       engine_eye_backbuffer_extent(description->Width, description->Height)) {
     description->Width = camera_input_width.load(std::memory_order_relaxed);
@@ -11569,7 +11640,7 @@ HRESULT STDMETHODCALLTYPE resize_buffers_hook(IDXGISwapChain* swapchain,
   const auto requested_width = width;
   const auto requested_height = height;
   if (swapchain_render_extent_enabled.load(std::memory_order_acquire)) {
-    width = swapchain_present_width.load(std::memory_order_relaxed);
+    width = swapchain_resize_width(swapchain);
     height = swapchain_render_height.load(std::memory_order_relaxed);
   }
   const auto frame = present_count.load(std::memory_order_relaxed);
@@ -11626,7 +11697,7 @@ HRESULT STDMETHODCALLTYPE resize_buffers1_hook(
   const auto requested_width = width;
   const auto requested_height = height;
   if (swapchain_render_extent_enabled.load(std::memory_order_acquire)) {
-    width = swapchain_present_width.load(std::memory_order_relaxed);
+    width = swapchain_resize_width(swapchain);
     height = swapchain_render_height.load(std::memory_order_relaxed);
   }
   const auto frame = present_count.load(std::memory_order_relaxed);
@@ -13227,8 +13298,7 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* swapchain,
   // loading screens must reach DXGI from that current buffer too; otherwise
   // skipping the eye mirror leaves the last world image on the desktop.
   const bool engine_flat_mirror = darktidevr::producer::engine_flat_mirror_required(
-      streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire),
-      presentation_mode);
+      engine_backbuffer_packed(), presentation_mode);
   if (!darktidevr::producer::suppress_gameplay_mirror(
           gameplay_mirror_suppression_requested(), presentation_mode) &&
       (engine_flat_mirror || (presentation_mode !=
@@ -13985,13 +14055,15 @@ int install_hooks(ID3D12Device* supplied_device = nullptr) {
           GetPrivateProfileIntW(L"probe", L"disabled", 0, flag.c_str()) == 1);
     }
   }
-  if (!native_original_ring && !streamline_persistent_requested.load(std::memory_order_acquire)) {
+  // Built by default: a session without frame generation publishes through it.
+  // A present flag file still decides.
+  if (!native_original_ring) {
     auto ring_flag = module_path(native_capture_module);
     const auto separator = ring_flag.find_last_of(L"\\/");
     if (separator != std::wstring::npos) {
       ring_flag.resize(separator + 1);
       ring_flag += L"darktidevr_native_original_ring.flag";
-      if (GetPrivateProfileIntW(L"probe", L"enabled", 0, ring_flag.c_str()) != 0) {
+      if (GetPrivateProfileIntW(L"probe", L"enabled", 1, ring_flag.c_str()) != 0) {
         native_original_ring = std::make_unique<darktidevr::producer::NativeOriginalRing>();
       }
     }
@@ -17217,7 +17289,12 @@ extern "C" __declspec(dllexport) int dtvr_set_swapchain_render_extent(
   if (!extent.eye_width) return 1;
   camera_input_width.store(extent.eye_width, std::memory_order_relaxed);
   camera_input_height.store(extent.height, std::memory_order_relaxed);
-  swapchain_present_width.store(extent.present_width, std::memory_order_relaxed);
+  // The next resize decides whether the present really is packed.
+  swapchain_present_width.store(
+      darktidevr::core::streamline_resize_width(
+          extent.eye_width, extent.present_width != extent.eye_width,
+          engine_backbuffer_packed()),
+      std::memory_order_relaxed);
   {
     std::scoped_lock lock(boundary_census_log_mutex);
     if (boundary_census_log != INVALID_HANDLE_VALUE) {

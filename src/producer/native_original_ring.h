@@ -29,4 +29,13 @@ class NativeOriginalRing {
   std::unique_ptr<Impl> impl_;
 };
 
+// A session whose present is one eye wide cannot carry generated stereo, so the
+// ring publishes whatever the frame generation defaults ask for. Otherwise the
+// continuous submission or generated stereo owns the shared names.
+inline bool native_original_ring_selected(bool native_session,
+                                          bool persistent_submission,
+                                          bool generated_stereo) noexcept {
+  return native_session || (!persistent_submission && !generated_stereo);
+}
+
 }  // namespace darktidevr::producer

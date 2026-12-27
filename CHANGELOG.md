@@ -16,6 +16,11 @@ runtime package records the exact source revision alongside the version.
 
 ### Fixed
 
+- Playing without Frame Generation no longer squeezes the lighting into the
+  left half of each eye. The mod widened the game's window image for
+  generated frames even when the game had no use for it; it now does so only
+  when the game can take it, and shows normal stereo otherwise. After you
+  change Frame Generation, restart the game.
 - The view no longer starts turned away when the headset was not worn while
   the game started: it recentres when you put the headset on, and again when
   you put it back on after it went to sleep.

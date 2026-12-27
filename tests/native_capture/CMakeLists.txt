@@ -92,7 +92,17 @@ target_compile_definitions(darktidevr-native-capture-tests PRIVATE
   NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 target_link_libraries(darktidevr-native-capture-tests PRIVATE
   darktidevr_core
-  d3d12)
+  d3d12
+  dxgi)
+# Its own directory: this file name must never sit beside a shipped binary.
+add_library(darktidevr_engine_wrapper_fixture SHARED engine_wrapper_fixture.cpp)
+target_compile_options(darktidevr_engine_wrapper_fixture PRIVATE /W4 /WX /permissive-)
+target_compile_definitions(darktidevr_engine_wrapper_fixture PRIVATE
+  NOMINMAX WIN32_LEAN_AND_MEAN)
+set_target_properties(darktidevr_engine_wrapper_fixture PROPERTIES
+  OUTPUT_NAME amd_fidelityfx_framegeneration_dx12
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/engine_wrapper_fixture")
+add_dependencies(darktidevr-native-capture-tests darktidevr_engine_wrapper_fixture)
 
 if(BUILD_TESTING)
   add_test(NAME billboard_draw_readback COMMAND darktidevr-billboard-readback-tests)
@@ -118,9 +128,18 @@ if(BUILD_TESTING)
   set_tests_properties(diagnostic_append_log PROPERTIES TIMEOUT 30 LABELS "native;offline")
   add_test(NAME native_capture_hooks
     COMMAND darktidevr-native-capture-tests
-      $<TARGET_FILE:darktidevr_native_capture>)
+      $<TARGET_FILE:darktidevr_native_capture>
+      $<TARGET_FILE:darktidevr_engine_wrapper_fixture>)
   set_tests_properties(native_capture_hooks PROPERTIES
     LABELS "phase1;d3d12;native")
+  # The producer's probe logs have fixed names. A process that finds one held
+  # by another leaves its probes off, so each test gets its own directory.
+  foreach(test native_capture_hooks)
+    set(test_temporary "${CMAKE_CURRENT_BINARY_DIR}/temporary/${test}")
+    file(MAKE_DIRECTORY "${test_temporary}")
+    set_tests_properties(${test} PROPERTIES
+      ENVIRONMENT "TEMP=${test_temporary};TMP=${test_temporary}")
+  endforeach()
 endif()
 
 # Explicit offline benchmark; requires a copied DLL and isolated TEMP per run.
