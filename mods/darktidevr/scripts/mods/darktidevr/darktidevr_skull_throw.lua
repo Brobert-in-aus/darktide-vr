@@ -589,8 +589,11 @@ function Skull.install(mod, presentation)
         return not (presentation.current_game_mode_name and presentation.current_game_mode_name() == "hub")
     end
 
+    -- The safe stock accessor: destroy() runs in the exit cleanup too, and
+    -- before sign-in there is no network client. local_player() then calls
+    -- Network.peer_id(), whose engine assertion ends the process past pcall.
     local function local_player_unit()
-        local player = Managers.player and Managers.player:local_player(1)
+        local player = Managers.player and Managers.player:local_player_safe(1)
         return player and player.player_unit
     end
 

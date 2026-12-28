@@ -3241,8 +3241,10 @@ local function apply_head_tracking(clean_position, clean_rotation)
                 controller_observation.right_stick_y)
         end
     end
+    -- Runs for every rendered camera, also before sign-in (see
+    -- darktidevr_skull_throw.lua, local_player_unit).
     local local_player = Managers and Managers.player and
-        Managers.player:local_player(1)
+        Managers.player:local_player_safe(1)
     local character_scale, scale_source, target_eye_height,
         source_eye_height =
             presentation.calibrated_character_scale(local_player)

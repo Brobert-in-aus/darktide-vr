@@ -288,4 +288,39 @@ do
   assert(teardowns == 3, 'the teardown is called at the state change, on disable and on unload')
 end
 
-print('skull_throw=pass flight_time chase ballistic forward_offsets rest_offsets smoothed stock_offset lead fed_offset axis_angle rigid_part toward_target')
+-- Closing the game at the title: the exit cleanup destroys this module before
+-- sign-in made a network client. Network.peer_id() then fails an engine
+-- assertion, which ends the process and is no Lua error, so it is an exit here
+-- as well: a pcall around the call cannot make this test pass.
+do
+  local signed_in, asked = false, 0
+  Network = {peer_id = function()
+    if not signed_in then
+      io.stderr:write('skull_throw destroy reached Network.peer_id without a network client\n')
+      os.exit(1)
+    end
+    return 'peer'
+  end}
+  local player = {}
+  -- As in the stock player manager.
+  Managers = {connection = {is_initialized = function() return signed_in end}, player = {
+    local_player = function() Network.peer_id(); return player end,
+    local_player_safe = function()
+      if Managers.connection and Managers.connection:is_initialized() then
+        Network.peer_id(); asked = asked + 1; return player
+      end
+    end}}
+  local mod = setmetatable({get = function() return true end}, {__index = function() return function() end end})
+  mod.hook_require = false
+  local api = Skull.install(mod, {mode = 1})
+  api.destroy()
+  assert(asked == 0, 'no player exists before sign-in')
+  Managers.connection = nil
+  api.destroy() -- unload, after the managers are gone
+  Managers.connection = {is_initialized = function() return signed_in end}
+  signed_in = true
+  api.destroy()
+  assert(asked == 1, 'after sign-in the owner is looked up as before')
+end
+
+print('skull_throw=pass exit_before_sign_in flight_time chase ballistic forward_offsets rest_offsets smoothed stock_offset lead fed_offset axis_angle rigid_part toward_target')
