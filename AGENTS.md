@@ -11,7 +11,7 @@ sends them to the headset. This is our fork of `Brobert-in-aus/darktide-vr`.
 | Understand the system, or find where to change something (controls, turning, HUD, aim, one eye looks wrong) | [architecture map](docs/ARCHITECTURE.md) |
 | Prove a change is safe | below: Build and test, then Lua and visual acceptance |
 | Start a live headset session | Live XR readiness below; on VDXR with a Quest also [live XR on Quest](docs/LIVE-XR-QUEST.md) |
-| Run the game unattended (hub or shooting range), one folder of evidence per run | header of [the runner](tools/unattended/run-darktide-session.ps1) |
+| Run the game unattended (hub or shooting range), one folder of evidence per run | [test lab](docs/TEST-LAB.md) |
 | Deploy to the game, roll back | [deployment transactions](docs/DEPLOYMENT-TRANSACTIONS.md) |
 | Find older notes and contracts | [documentation index](docs/README.md) |
 
