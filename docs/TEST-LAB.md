@@ -49,8 +49,31 @@ the hub or a mission, not even to test the lock.
 
 ## Limits
 
-- An unworn headset gets about 10 frames per second from Pimax. Rates from such
-  a run say nothing about play.
+- An unworn headset gets a lower and changing frame rate from Pimax: about 10
+  per second in some runs, about 50 in others. Rates from such a run say nothing
+  about play. `performance.txt` calls a session "worn" by its rate alone; trust
+  `headset.session_focused` in the summary instead.
+- The game window takes the front once when it opens. After that the PC can be
+  used: title and loading do not need the focus. In the range the picture then
+  carries a red "window not focused" line, and controls pause.
 - The hub is an online session with other players. Prefer the range.
 - `console.log` holds session tokens and account ids. The run folders are
   ignored by Git; never copy them into a commit, an issue or a report.
+
+## What is proven
+
+Two live starts on 28 December 2026, game 1.14.0, controllers off, both passes:
+direct route, title continued by the mod (once with another window in front),
+region measurement `mode=fast` in 2.6 s, clean exit, flags restored, both eyes
+complete. The range was playable 26 s after the process start (51 s in the first
+start after a deployment), against 56 s through the hub before.
+
+Only tested offline, not live yet:
+
+- the hub route and `-Scene Hub` with this build, and with it the time the fast
+  region measurement saves there (16.7 s of waiting before)
+- the lock: `blocked reason=game_mode_hub` with poses, `allowed
+  reason=shooting_range` with input, and a synthetic action that really happens
+- closing the game at the title, before sign-in, without the old crash
+- the frame timing flags (`darktidevr_present_cpu_profile.flag`,
+  `darktidevr_frame_profile.flag`) on 1.14
