@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $ToolPath) { $ToolPath = Join-Path $repoRoot 'tools\stereo\set-skinner-assert-patch.ps1' }
 function Fail([string] $message) { Write-Error $message; exit 1 }
+$withoutGame = Join-Path $PSScriptRoot 'invoke-without-game.ps1'
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ("darktidevr-skinner-discovery-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
@@ -52,7 +53,7 @@ function New-Executable([string] $Condition396 = 'last_bones_buffer.last_frame_a
 function Invoke-Tool([string] $Action, [string] $Exe, [string] $Backup) {
     $ErrorActionPreference = 'Continue'
     try {
-        $lines = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ToolPath -Action $Action -GameExe $Exe -Backup $Backup 2>&1 | ForEach-Object { "$_" })
+        $lines = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $withoutGame $ToolPath -Action $Action -GameExe $Exe -Backup $Backup 2>&1 | ForEach-Object { "$_" })
         return @{ exit = $LASTEXITCODE; lines = $lines }
     } finally { $ErrorActionPreference = 'Stop' }
 }
@@ -67,6 +68,12 @@ try {
     $inspect = Invoke-Tool 'Inspect' $exe $backup
     if ((Value $inspect 'state') -ne 'original' -or (Value $inspect 'build') -notlike 'unlisted-*' -or
             (Value $inspect 'patched.offsets') -ne '0x1100,0x1200') { Fail "Unlisted build not found: $($inspect.lines -join ' | ')" }
+
+    # Never beside a running game.
+    $env:DTVR_TEST_GAME_RUNS = '1'
+    $beside = Invoke-Tool 'Apply' $exe $backup
+    $env:DTVR_TEST_GAME_RUNS = $null
+    if ($beside.exit -eq 0 -or -not ($beside.lines -match 'while the game is running')) { Fail "Patched beside the game: $($beside.lines -join ' | ')" }
 
     $apply = Invoke-Tool 'Apply' $exe $backup
     if ($apply.exit -ne 0) { Fail "Apply failed: $($apply.lines -join ' | ')" }
