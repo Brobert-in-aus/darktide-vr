@@ -11,6 +11,8 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($runner, [ref]$tokens,
 if ($errors.Count) { throw ($errors | Out-String) }
 $source = Get-Content -LiteralPath $runner -Raw
 Assert ($source -notmatch 'Stop-Process|taskkill|\$game\.Kill') 'The runner kills the game outside Close-OwnedGame.'
+# The mod continues the title itself; a run leaves keyboard and focus alone.
+Assert ($source -notmatch 'advance-darktide-to-hub|SendKeys|SetForegroundWindow') 'The runner takes the keyboard or the focus.'
 $force = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'ForceStopOnTimeout' })
 Assert ($force.Count -eq 1 -and $force[0].StaticType -eq [switch] -and -not $force[0].DefaultValue) 'ForceStopOnTimeout must be an off-by-default switch.'
 
@@ -69,8 +71,31 @@ try {
     Assert (-not (Get-SceneProgress -Text ($hub + $range) -Scene Psykhanium).Reached) 'The range counted before its loading screen ended.'
     $done = Get-SceneProgress -Text ($hub + $range + 'GameplayStateInit -> GameplayStateRun') -Scene Psykhanium
     Assert ($done.Reached -and $done.Mission -eq 'tg_shooting_range') 'Range not recognised.'
+    $direct = "x mission_name(tg_shooting_range), y`nDARKTIDEVR_PSYKHANIUM result=pass route=direct game_mode=shooting_range mission=tg_shooting_range`nGameplayStateInit -> GameplayStateRun`n"
+    Assert ((Get-SceneProgress -Text $direct -Scene Psykhanium).Reached) 'The direct route was not recognised.'
     Assert ((Get-SceneProgress -Text 'DARKTIDEVR_PSYKHANIUM blocked reason=timeout' -Scene Psykhanium).Blocked -eq 'reason=timeout') 'A blocked entry was missed.'
     Assert (-not (Get-SceneProgress -Text $null -Scene Title).Reached) 'An empty log reached a scene.'
+
+    $events = Get-ModRunReport ("10:00:00.000 [MOD] DARKTIDEVR_TITLE continue source=unattended ok=true`r`n" +
+        "DARKTIDEVR_REGION_PING mode=fast rounds=5 time_ms=2140 targets=13 silent=1`r`n" + $direct +
+        "DARKTIDEVR_SYNTHETIC_INPUT blocked reason=no_game_mode`r`nDARKTIDEVR_SYNTHETIC_INPUT allowed reason=shooting_range`r`n")
+    Assert ($events.title_continue -eq 'source=unattended ok=true' -and $events.psykhanium_route -eq 'direct' -and $null -eq $events.psykhanium_fallback) 'The route was misread.'
+    Assert ($events.region_ping.mode -eq 'fast' -and $events.region_ping.time_ms -eq 2140 -and $events.region_ping.silent -eq 1) 'The region ping was misread.'
+    Assert (($events.synthetic_input -join ',') -eq 'blocked reason=no_game_mode,allowed reason=shooting_range') 'The lock lines were misread.'
+    $events = Get-ModRunReport ("DARKTIDEVR_PSYKHANIUM route=direct fallback=hub reason=level`n" + $range)
+    Assert ($events.psykhanium_route -eq 'hub' -and $events.psykhanium_fallback -eq 'level' -and $null -eq $events.region_ping) 'The fallback was missed.'
+    Assert (@((Get-ModRunReport $null).synthetic_input).Count -eq 0) 'An empty log had lock lines.'
+
+    # The performance record is optional: every failure is reported, none thrown.
+    $folder = Join-Path $root 'performance'; New-Item -ItemType Directory $folder | Out-Null
+    $record = Invoke-SessionPerformance -Folder $folder -Script (Join-Path $root 'none.py') -Python 'no-such-python'
+    Assert ($null -eq $record.file -and $record.error -like '*not found*') 'A missing Python was not reported.'
+    Set-Content (Join-Path $root 'fail.cmd') '@exit /b 3'
+    $record = Invoke-SessionPerformance -Folder $folder -Script 'x' -Python (Join-Path $root 'fail.cmd')
+    Assert ($null -eq $record.file -and $record.error -like 'exit 3*') 'A failing summary was not reported.'
+    Set-Content (Join-Path $root 'good.cmd') '@echo {}> "%~3\performance.json"'
+    $record = Invoke-SessionPerformance -Folder $folder -Script 'x' -Python (Join-Path $root 'fail.cmd'), (Join-Path $root 'good.cmd')
+    Assert ($record.file -eq 'performance.json' -and -not $record.error) "A good summary was refused: $($record.error)"
 
     $old = "10:00:00.123 [Lua] [MOD][m][ERROR] failed code=14`n10:00:01.123 error:   [Lua] ERROR [X] item fa39e85e-c887-4596-b042-1cca1e85ac6e`n"
     $new = "11:00:00.999 [Lua] [MOD][m][ERROR] failed code=15`n11:00:01.000 [Lua] [MOD][m][ERROR] other`n11:00:01.000 [Lua] INFO errors: 3`n" +

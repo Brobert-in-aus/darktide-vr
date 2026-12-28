@@ -84,7 +84,7 @@ function Get-SceneProgress {
         'Title' { $progress.Reached = $Text.Contains('Entering Game State StateTitle') }
         'Hub' { $progress.Reached = $running }
         'Psykhanium' {
-            $pass = [regex]::Match($Text, 'DARKTIDEVR_PSYKHANIUM result=pass game_mode=\S+ mission=(\S+)')
+            $pass = [regex]::Match($Text, 'DARKTIDEVR_PSYKHANIUM result=pass (?:route=\S+ )?game_mode=\S+ mission=(\S+)')
             $progress.Reached = $pass.Success -and $pass.Groups[1].Value -eq 'tg_shooting_range' -and
                 $progress.Mission -eq 'tg_shooting_range' -and $running
             $blocked = [regex]::Match($Text, 'DARKTIDEVR_PSYKHANIUM blocked ([^\r\n]+)')
@@ -92,6 +92,53 @@ function Get-SceneProgress {
         }
     }
     return $progress
+}
+
+# What the mod itself says about the run: who continued the title, how the range
+# was entered, how the region measurement went, and every answer of the lock for
+# synthetic input. Without synthetic input the lock writes nothing.
+function Get-ModRunReport([AllowEmptyString()][AllowNull()][string] $Text) {
+    $first = { param($pattern) $m = [regex]::Match([string]$Text, $pattern); if ($m.Success) { $m.Groups[1].Value.Trim() } }
+    $report = [ordered]@{
+        title_continue = & $first 'DARKTIDEVR_TITLE continue ([^\r\n]+)'
+        psykhanium_route = $null
+        psykhanium_fallback = & $first 'DARKTIDEVR_PSYKHANIUM route=direct fallback=hub reason=([^\r\n]+)'
+        psykhanium_ignored = & $first 'DARKTIDEVR_PSYKHANIUM ignored reason=([^\r\n]+)'
+        region_ping = $null
+        synthetic_input = @([regex]::Matches([string]$Text, 'DARKTIDEVR_SYNTHETIC_INPUT ([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value.Trim() })
+    }
+    $pass = [regex]::Match([string]$Text, 'DARKTIDEVR_PSYKHANIUM result=pass (?:route=(\S+) )?game_mode=')
+    if ($pass.Success) { $report.psykhanium_route = if ($pass.Groups[1].Success) { $pass.Groups[1].Value } else { 'hub' } }
+    $ping = & $first 'DARKTIDEVR_REGION_PING ([^\r\n]+)'
+    if ($ping) {
+        $report.region_ping = [ordered]@{}
+        foreach ($pair in [regex]::Matches($ping, '(\w+)=(\S+)')) {
+            $value = $pair.Groups[2].Value
+            $report.region_ping[$pair.Groups[1].Value] = if ($value -match '^\d+$') { [int]$value } else { $value }
+        }
+    }
+    return $report
+}
+
+# Writes performance.json and performance.txt beside the logs. Never throws: a
+# run is evidence with or without its summary.
+function Invoke-SessionPerformance {
+    param([Parameter(Mandatory)][string] $Folder, [Parameter(Mandatory)][string] $Script, [string[]] $Python = @('py', 'python', 'python3'))
+    $lastError = 'Python 3 was not found.'
+    foreach ($name in $Python) {
+        $command = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $command) { continue }
+        try {
+            # Native stderr must not end a script that runs with Stop.
+            $ErrorActionPreference = 'Continue'
+            $output = @(& $command.Source -I $Script $Folder 2>&1 | ForEach-Object { "$_" })
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $Folder 'performance.json'))) {
+                return [ordered]@{ file = 'performance.json'; error = $null }
+            }
+            $lastError = "exit $LASTEXITCODE`: $(@($output | Select-Object -Last 1))"
+        } catch { $lastError = [string]$_ }
+    }
+    [ordered]@{ file = $null; error = $lastError }
 }
 
 # Mod errors ("[MOD][name][ERROR]") and engine errors ("error: ..."), with

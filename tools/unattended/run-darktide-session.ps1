@@ -1,8 +1,11 @@
 # Unattended Darktide session on the standard-mod install (the game starts the
 # viewer itself since 12 September 2026). Starts Darktide with the launcher's
-# own command, or through the launcher with -UseLauncher, advances to the requested scene with the mod's one-shot
-# requests, holds, then quits through the in-game Quit route (session control
-# flag) and records whether the game shut down cleanly.
+# own command, or through the launcher with -UseLauncher, reaches the requested
+# scene with the mod's one-shot requests, holds, then quits through the in-game
+# Quit route (session control flag) and records whether the game shut down
+# cleanly. No key press, no mouse and no window focus is used: the mod goes on
+# from the title itself, so the PC stays usable (-UseLauncher does click Play).
+# Start here: docs/TEST-LAB.md.
 #
 # -ExternalViewer (implied by -SyntheticControllerPath or -RuntimeJson) makes
 # the mod skip its own viewer and starts one here instead, so synthetic inputs
@@ -16,12 +19,15 @@
 #
 # One run is one folder: summary.json, console.log (game), viewer.log and
 # viewer-error.log, pimax.log (Pimax runtime only), launcher-play.log,
-# advance.log and the eye pictures as PPM and PNG.
+# performance.json and performance.txt, and the eye pictures as PPM and PNG.
 [CmdletBinding()]
 param(
     # Empty: the installation registered with Steam.
     [string] $GameRoot = '',
     [ValidateSet('Title', 'Hub', 'Psykhanium')] [string] $Scene = 'Psykhanium',
+    # Enter the Psykhanium through the hub and its menu. The default goes from
+    # character select straight into the range, which is private and faster.
+    [switch] $HubRoute,
     [ValidateRange(0, 7200)] [int] $HoldSeconds = 60,
     # Quit: in-game Quit route through the mod's request file. CloseWindow: the
     # window's close message (works without the mod, e.g. a flat-mode control).
@@ -85,6 +91,7 @@ $runtimeEntry = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -Name A
 $runtimeProfile = Get-XrRuntimeProfile -Runtime $(if ($RuntimeJson) { $RuntimeJson } elseif ($runtimeEntry) { $runtimeEntry.ActiveRuntime } else { '' })
 $readbackOffsets = @(ConvertTo-ReadbackOffset -Values $EyeReadbackAtSeconds -HoldSeconds $HoldSeconds)
 if ($SyntheticControllerPath -or $RuntimeJson -or $ViewerArguments.Count -gt 0) { $ExternalViewer = $true }
+if ($HubRoute -and $Scene -ne 'Psykhanium') { throw '-HubRoute belongs to -Scene Psykhanium.' }
 if ($NoViewer -and ($SyntheticControllerPath -or $RuntimeJson)) { throw '-NoViewer cannot be combined with a viewer option.' }
 if ($RuntimeJson -and -not (Test-Path -LiteralPath $RuntimeJson -PathType Leaf)) { throw "Runtime JSON not found: $RuntimeJson" }
 if (-not $OutputDirectory) {
@@ -113,7 +120,7 @@ $flagsBefore = Get-FlagSnapshot $modRoot
 $summary = [ordered]@{
     schema_version = 2; run_folder = $OutputDirectory
     start_mode = $(if ($UseLauncher) { 'launcher' } else { 'direct' }); start_command = $startCommand
-    scene = $Scene; hold_seconds = $HoldSeconds; end = $End
+    scene = $Scene; psykhanium_request = $(if ($Scene -ne 'Psykhanium') { $null } elseif ($HubRoute) { 'enter' } else { 'enter_direct' }); hold_seconds = $HoldSeconds; end = $End
     external_viewer = [bool]$ExternalViewer; no_viewer = [bool]$NoViewer; synthetic_controller_path = [bool]$SyntheticControllerPath
     runtime_json = $RuntimeJson; request_files = @($RequestFiles.Keys)
     started_utc = (Get-Date).ToUniversalTime().ToString('o')
@@ -153,7 +160,6 @@ function Write-Summary { $summary | ConvertTo-Json -Depth 6 | Set-Content (Join-
 
 $viewer = $null
 $game = $null
-$advance = $null
 $psykhaniumRequest = $null
 $consoleLog = $null
 $runStart = Get-Date
@@ -173,7 +179,7 @@ try {
     }
     Remove-Item -LiteralPath (Join-Path $modRoot 'darktidevr_quit_game.flag') -ErrorAction SilentlyContinue
     Set-RequestFile 'darktidevr_start_character.flag' $(if ($Scene -eq 'Title') { 'disabled' } elseif ($StartCharacter) { "start:$StartCharacter" } else { 'start' })
-    $psykhaniumRequest = Set-PsykhaniumLaunchRequest -GameRoot $GameRoot -Action $(if ($Scene -eq 'Psykhanium') { 'enter' } else { 'disabled' })
+    $psykhaniumRequest = Set-PsykhaniumLaunchRequest -GameRoot $GameRoot -Action $(if ($summary.psykhanium_request) { $summary.psykhanium_request } else { 'disabled' })
     if ($ExternalViewer -or $NoViewer) { Set-RequestFile 'darktidevr_external_viewer.flag' 'external' }
     foreach ($name in $RequestFiles.Keys) { Set-RequestFile $name ([string]$RequestFiles[$name]) }
 
@@ -236,17 +242,6 @@ try {
     $summary.game_pid = $game.Id
     $summary.process_start_seconds = [math]::Round(($gameStarted - $launchStart).TotalSeconds, 1)
     $summary.game_started_utc = $game.StartTime.ToUniversalTime().ToString('o')
-
-    if ($Scene -ne 'Title') {
-        $powershell = (Get-Process -Id $PID).Path
-        $advance = Start-Process -FilePath $powershell -WindowStyle Hidden -PassThru -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-            ('"' + (Join-Path $repoRoot 'tools\stereo\advance-darktide-to-hub.ps1') + '"'),
-            '-ActivateWhenIdleSeconds', 10,
-            '-TimeoutSeconds', $StartTimeoutSeconds, '-GameExe', ('"' + $gameExe + '"'), '-GameProcessId', $game.Id) `
-            -RedirectStandardOutput (Join-Path $OutputDirectory 'advance.log') `
-            -RedirectStandardError (Join-Path $OutputDirectory 'advance-error.log')
-    }
 
     $deadline = (Get-Date).AddSeconds($StartTimeoutSeconds)
     $reached = $false
@@ -425,7 +420,6 @@ try {
 } catch {
     $summary.failure = [string]$_
 } finally {
-    if ($advance -and -not $advance.HasExited) { $advance.Kill() }
     foreach ($request in $readbackRequests) { Remove-Item -LiteralPath $request -ErrorAction SilentlyContinue }
     # The launcher step can fail after its click already started the game.
     if ($launched -and -not $game) { $game = Get-StartedGame; if ($game) { $summary.game_pid = $game.Id; $gameStarted = $game.StartTime } }
@@ -474,6 +468,7 @@ try {
         $version = [regex]::Match($text, 'game_version = ([^\s<]+)')
         if ($version.Success) { $summary.game_version = $version.Groups[1].Value }
         $summary.mission = (Get-SceneProgress -Text $text -Scene $Scene).Mission
+        $summary.mod_run = Get-ModRunReport $text
         if ($game) { $summary.load_seconds = Get-LoadTimeline -Text $text -ProcessStartUtc $gameStarted.ToUniversalTime() }
         $summary.log_errors = Get-LogErrorReport -Text $text -EarlierTexts @(
             Get-ChildItem $consoleRoot -Filter '*.log' -File |
@@ -527,6 +522,10 @@ try {
             $summary.headset = Get-HeadsetReport -ViewerText $viewerText -PimaxTexts $pimaxTexts -From $launchStart -To (Get-Date)
             $summary.headset.pimax_service_running = [bool](Get-Process pi_server -ErrorAction SilentlyContinue)
         } catch { $summary.headset_error = [string]$_ }
+    }
+    if ($files.console_log) {
+        $summary.performance = Invoke-SessionPerformance -Folder $OutputDirectory -Script (Join-Path $PSScriptRoot 'summarize-session.py')
+        if ($summary.performance.error) { Write-Warning "No performance record: $($summary.performance.error)" }
     }
     $summary.files = $files
     # After the game has closed, so the conversion does not load a running one.
