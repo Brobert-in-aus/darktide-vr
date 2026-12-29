@@ -2,7 +2,7 @@
 
 Darktide VR makes Warhammer 40,000: Darktide playable in VR: a Lua mod and a
 native D3D12 DLL render both eyes inside the game, and a separate OpenXR viewer
-sends them to the headset. This is our fork of `Brobert-in-aus/darktide-vr`.
+sends them to the headset.
 
 ## Where to go
 
@@ -35,8 +35,6 @@ ctest --test-dir build/windows-vs2022 -C Release -j 12
 
 - Use one branch or worktree per task that changes files. Read-only reviews may
   use the existing checkout. Never let two agents edit one working tree concurrently.
-- `main` mirrors upstream, untouched. Our work goes on `dev`. A fix meant for
-  upstream gets its own branch from `main`.
 - Commit or stash before moving work between machines; use the pull request as
   the cross-device handoff. See [infrastructure](docs/PROJECT-INFRASTRUCTURE.md)
   for workstation responsibilities and access procedures.
