@@ -52,6 +52,11 @@ Quaternion multiply(Quaternion parent, Quaternion child);
 Quaternion from_axis_angle(Vec3 axis, float radians);
 Vec3 rotate(Quaternion rotation, Vec3 value);
 
+// The angle in radians, 0 to pi, of the rotation that takes one orientation to
+// the other. Measured from the vector part rather than acos of the dot, which
+// cannot resolve angles below about 0.03 degrees in single precision.
+float angle_between(Quaternion first, Quaternion second);
+
 // Converts OpenXR's +X right, +Y up, -Z forward convention to Darktide's
 // +X right, +Y forward, +Z up convention. The quaternion conversion is the
 // equivalent basis change, not an Euler-angle reinterpretation.

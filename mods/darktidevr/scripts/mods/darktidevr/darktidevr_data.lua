@@ -358,6 +358,7 @@ return {
                         },
                     },
                     mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_turning").widgets(),
+                    mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_keyboard_mouse").recenter_widget(),
                 },
             },
             {
@@ -389,6 +390,7 @@ return {
                         type = "checkbox",
                         default_value = true,
                     },
+                    mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_region_ping").widgets(),
                 },
             },
             -- What is left here is genuinely unfinished rather than merely

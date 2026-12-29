@@ -283,17 +283,19 @@ do
     Vector3=saved_vector
 end
 
--- Every setting is localized, with the recentre key directly below the toggle
--- and Disable controllers after it.
+-- Every setting is localized, with Disable controllers directly below the
+-- toggle. The recentre key is its own row: controllers use it too, and a row
+-- under the toggle is hidden while the toggle is off.
 local widget=KeyboardMouse.widgets(false)
 assert(widget.type=='checkbox' and widget.default_value==false and widget.title==nil)
-assert(widget.sub_widgets[2].setting_id=='keyboard_mouse_disable_controllers' and
-    widget.sub_widgets[2].type=='checkbox' and widget.sub_widgets[2].default_value==true)
-assert(widget.sub_widgets[4].setting_id=='keyboard_mouse_deadzone' and widget.sub_widgets[4].default_value==15 and
-    widget.sub_widgets[4].range[2]==40,'reticle deadzone is not the larger adjustable default')
-assert(widget.sub_widgets[1].setting_id=='keyboard_mouse_recenter_keybind' and
-    widget.sub_widgets[1].function_name=='recenter_vr_view')
-for _,w in ipairs({widget,unpack(widget.sub_widgets)}) do
+assert(widget.sub_widgets[1].setting_id=='keyboard_mouse_disable_controllers' and
+    widget.sub_widgets[1].type=='checkbox' and widget.sub_widgets[1].default_value==true)
+assert(widget.sub_widgets[3].setting_id=='keyboard_mouse_deadzone' and widget.sub_widgets[3].default_value==15 and
+    widget.sub_widgets[3].range[2]==40,'reticle deadzone is not the larger adjustable default')
+local recenter=KeyboardMouse.recenter_widget()
+assert(recenter.setting_id=='keyboard_mouse_recenter_keybind' and recenter.default_value[1]=='z' and
+    recenter.function_name=='recenter_vr_view')
+for _,w in ipairs({widget,recenter,unpack(widget.sub_widgets)}) do
     assert(text[w.setting_id] and text[w.setting_id].en,'missing text '..w.setting_id)
     assert(text[w.setting_id..'_description'] and text[w.setting_id..'_description'].en)
     assert(pcall(string.format,text[w.setting_id].en))

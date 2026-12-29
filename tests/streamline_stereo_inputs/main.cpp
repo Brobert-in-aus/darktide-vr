@@ -236,6 +236,12 @@ int main() {
                darktidevr::core::streamline_render_extent(3840, 2688, true).present_width == 7680,
            "invalid or overflowing presentation sizes must be rejected");
 
+    using darktidevr::core::streamline_resize_width;
+    expect(streamline_resize_width(2076, true, true) == 4152 &&
+               streamline_resize_width(2076, true, false) == 2076 &&
+               streamline_resize_width(2076, false, true) == 2076,
+           "a present the engine can see must stay one eye wide");
+
     std::cout << "streamline_stereo_inputs=pass\n";
     return 0;
   } catch (const std::exception& error) {

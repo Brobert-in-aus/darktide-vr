@@ -9,6 +9,7 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $ScriptPath) { $ScriptPath = Join-Path $repoRoot 'mods\darktidevr\darktidevr-mode.ps1' }
 
 function Fail([string] $message) { Write-Error $message; exit 1 }
+$withoutGame = Join-Path $PSScriptRoot 'invoke-without-game.ps1'
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ("darktidevr-mode-switch-" + [guid]::NewGuid().ToString('N'))
 $profileRoot = Join-Path $root 'profile'
@@ -43,7 +44,7 @@ function Invoke-Switch([string] $mode) {
     # those would terminate this script before the exit code is inspected.
     $ErrorActionPreference = 'Continue'
     try {
-        $lines = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $modRoot 'darktidevr-mode.ps1') -Mode $mode -GameRoot $game 2>&1 | ForEach-Object { "$_" }
+        $lines = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $withoutGame (Join-Path $modRoot 'darktidevr-mode.ps1') -Mode $mode -GameRoot $game 2>&1 | ForEach-Object { "$_" }
         return @{ exit = $LASTEXITCODE; lines = $lines }
     } finally {
         $ErrorActionPreference = 'Stop'
@@ -79,6 +80,12 @@ try {
     if ($vr.exit -eq 0) { Fail 'VR mode accepted an unsupported executable' }
     if (-not ($vr.lines -match 'not supported')) { Fail "Unexpected VR failure: $($vr.lines -join ' | ')" }
     if (-not ([IO.File]::ReadAllBytes($proxy).Length -eq $foreign.Length)) { Fail 'VR mode touched a foreign proxy' }
+
+    # A running game stops every mode before it touches anything.
+    $env:DTVR_TEST_GAME_RUNS = '1'
+    $running = Invoke-Switch 'flat'
+    $env:DTVR_TEST_GAME_RUNS = $null
+    if ($running.exit -eq 0 -or -not ($running.lines -match 'Close Darktide')) { Fail "Flat mode ran beside the game: $($running.lines -join ' | ')" }
 
     # Restoring settings: refused without a backup; otherwise the newest backup
     # replaces the file and the replaced file is kept.
@@ -131,7 +138,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'tools\stereo\set-skinner-assert-patch.ps1') -Destination $toolPath -Force
     $env:LOCALAPPDATA = Join-Path $profileRoot 'local'
     $ErrorActionPreference = 'Continue'
-    $inspect = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $toolPath -Action Inspect -GameExe (Join-Path $game 'binaries\Darktide.exe') 2>&1 | ForEach-Object { "$_" })
+    $inspect = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $withoutGame $toolPath -Action Inspect -GameExe (Join-Path $game 'binaries\Darktide.exe') 2>&1 | ForEach-Object { "$_" })
     $inspectExit = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($inspectExit -ne 0 -or -not ($inspect -contains 'state=unsupported')) { Fail "Patch tool on an unknown executable: exit=$inspectExit $($inspect -join ' | ')" }

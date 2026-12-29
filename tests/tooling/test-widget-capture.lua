@@ -46,7 +46,11 @@ local function engine(fail_at, nil_failure)
             if r then r.gui=gui;r.gui_retained=retained;r.ui_scenegraph_queue={} end
             return r
         end,
-        destroy=function(r) free(r.gui);free(r.gui_retained);free(r) end,
+        destroy=function(r,_,destroy_gui)
+            -- 1.14 leaves the GUIs alive unless asked; 1.13 ignores this.
+            if destroy_gui then free(r.gui);free(r.gui_retained) end
+            free(r)
+        end,
         begin_pass=function(r,graph,input,dt,settings)
             if stock_pass then
                 stock_pass.begin_pass(r,graph,input,dt,settings)

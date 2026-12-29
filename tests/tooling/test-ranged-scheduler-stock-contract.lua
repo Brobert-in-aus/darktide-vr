@@ -35,13 +35,21 @@ assert(loadstring(section(text,'ActionShoot.fixed_update =','\nActionShoot._prep
 assert(loadstring(section(text,'ActionShoot._spend_ammunition =','\nActionShoot._add_heat =')))()
 assert(loadstring(section(text,'ActionShoot._has_ammo =','\nfunction _set_charge_level')))()
 local function noop() end
+-- 1.14 moved (dt,t) ahead of the pose in _shoot.
+local function shot(first,...)
+    if type(first)~='number' then return first,... end
+    local t,position,rotation,power,charge=...
+    return position,rotation,power,charge,t
+end
 local function make(options)
     local s=setmetatable({}, {__index=ActionShoot})
     s._action_settings={ammunition_usage=options.cost or 1,
         allow_shots_with_less_than_required_ammo=options.allow_partial,
         use_charge=options.charge~=nil,ammunition_usage_min=1,ammunition_usage_max=5}
-    s._action_component={fire_state='waiting_to_shoot',fire_at_time=.1,
+    -- 1.14 renamed the component; the stock code reads the name it knows.
+    s._action_shoot_component={fire_state='waiting_to_shoot',fire_at_time=.1,
         current_fire_config=1,num_shots_fired=0}
+    s._action_component=s._action_shoot_component
     s._is_auto_fire_weapon=options.auto~=false
     s._base_fire_configurations={{}}
     s._multi_fire_mode=MultiFireModes.single
@@ -71,7 +79,8 @@ local function make(options)
         a.shooting_charge_level=options.charge or 0
         self.prepared[#self.prepared+1]=t
     end
-    s._shoot=function(self,position,rotation,power,charge,t)
+    s._shoot=function(self,...)
+        local position,rotation,power,charge,t=shot(...)
         assert(position=='stock_body_origin' and rotation==t)
         assert(charge==(options.charge or 0) and power==DEFAULT_POWER_LEVEL)
         assert(next(self._shot_result)==nil,'stock must clear prior shot results')
@@ -155,7 +164,8 @@ for _,hz in ipairs({30,60,90}) do
                 s.special_cleared=true
                 s._inventory_slot_component.special_active=active
             end
-            s._shoot=function(self,position,rotation,power,charge,t)
+            s._shoot=function(self,...)
+                local position,rotation,_,_,t=shot(...)
                 assert(position=='stock_body_origin' and rotation==self.prepared[1])
                 assert(self._inventory_slot_component.clip==20,'ammo spent before shell completion')
                 self.dispatched[#self.dispatched+1]=t

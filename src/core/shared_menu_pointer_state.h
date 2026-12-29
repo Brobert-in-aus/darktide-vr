@@ -1,15 +1,18 @@
 #pragma once
 
+#include "core/input_source.h"
+
 #include <cstdint>
 
 namespace darktidevr::core {
 
 inline constexpr wchar_t kSharedMenuPointerStateName[] =
-    L"Local\\DarktideVR-menu-pointer-state-v5";
+    L"Local\\DarktideVR-menu-pointer-state-v6";
 
 struct SharedMenuPointerState {
   std::uint64_t sequence{};
   std::uint64_t timestamp_ns{};
+  InputSource source{InputSource::synthetic};
   std::uint32_t source_x{};
   std::uint32_t source_y{};
   std::uint32_t source_width{};

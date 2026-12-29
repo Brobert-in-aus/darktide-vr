@@ -58,6 +58,9 @@ bool valid_controller_state(const SharedControllerState& state) {
                                           controller_secondary |
                                           controller_stick_click |
                                           controller_menu;
+  if (!valid_input_source(state.source)) {
+    return false;
+  }
   if (state.sequence == 0 || state.timestamp_ns == 0 ||
       state.sequence >
           static_cast<std::uint64_t>(std::numeric_limits<LONG64>::max())) {

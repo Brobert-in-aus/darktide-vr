@@ -16,6 +16,7 @@
 #include "producer/render_api_cpu_profile.h"
 #include "producer/resource_name_match.h"
 #include "producer/enhanced_barrier_interest.h"
+#include "producer/cluster_light_raster.h"
 #include "producer/command_recording_snapshot.h"
 #include "producer/shader_pair_snapshot.h"
 #include "producer/resource_handle_trace.h"
@@ -45,6 +46,7 @@
 #include "core/gameplay_input.h"
 #include "core/shared_head_pose.h"
 #include "core/shared_controller_state.h"
+#include "core/synthetic_input_gate.h"
 #include "core/shared_gameplay_aim_state.h"
 #include "core/shared_generated_frame_state.h"
 #include "core/shared_menu_pointer_state.h"
@@ -108,6 +110,7 @@ using SlDlssGSetOptionsFn = int (*)(const void*, const void*);
 HMODULE native_capture_module{};
 // Created only before hook enablement for an explicit native-only ring trial.
 std::unique_ptr<darktidevr::producer::NativeOriginalRing> native_original_ring;
+std::atomic<bool> native_original_ring_owner{};
 INIT_ONCE dxc_reflection_once = INIT_ONCE_STATIC_INIT;
 HMODULE dxcompiler_module{};
 DxcCreateInstanceProc dxc_create_instance{};
@@ -834,10 +837,6 @@ std::atomic<bool> cluster_trace_saw_flat_presentation{};
 constexpr std::uint64_t kClusterGridComputeShader = 0x356241c9944b66e7ULL;
 constexpr std::uint64_t kClusterListWriterComputeShader =
     0x68d5ef81edcce164ULL;
-constexpr std::uint64_t kClusterLightRasterVertexShader =
-    0x5c6cd369626f261aULL;
-constexpr std::uint64_t kClusterLightRasterPixelShader =
-    0xbe559cb63c32aa02ULL;
 std::atomic<std::uintptr_t> cluster_linked_list_resource{};
 std::atomic<std::uint64_t> cluster_linked_list_learned_frame{};
 std::atomic<std::uint64_t> cluster_generic_dispatch_log_count{};
@@ -855,6 +854,7 @@ std::atomic<std::uint64_t> cluster_light_visibility_fix_reject_count{};
 std::atomic<std::uint64_t> cluster_light_visibility_fix_target_draw_count{};
 std::atomic<std::uint64_t> cluster_light_visibility_fix_root_missing_count{};
 std::atomic<std::uint64_t> cluster_light_visibility_fix_resource_missing_count{};
+std::atomic<std::uint64_t> cluster_light_visibility_fix_pass_count{};
 struct ClusterConstantBufferCopy {
   ID3D12Resource* destination{};
   std::uint64_t destination_offset{};
@@ -1116,6 +1116,7 @@ struct PsoMetadata {
   std::uint64_t pixel_shader{};
   std::uint64_t compute_shader{};
   std::uint64_t cached_blob{};
+  std::uintptr_t root_signature{};
   bool billboard_shader{};
   UINT billboard_register{UINT_MAX};
   UINT render_target_count{};
@@ -1244,6 +1245,22 @@ std::atomic<UINT> camera_input_height{2160};
 std::atomic<bool> swapchain_render_extent_enabled{};
 // Engine-facing extent stays per-eye; only DXGI allocation uses packed width.
 std::atomic<UINT> swapchain_present_width{1920};
+// The swapchain whose buffers the engine's wrapper fetches, seen in GetBuffer.
+std::atomic<std::uintptr_t> engine_wrapped_swapchain{};
+// An explicit flag file asks for the packed present as a diagnostic.
+std::atomic<bool> present_packing_forced{};
+// Decided at each resize; undecided until the first one at the eye extent.
+enum class PresentLayout { undecided, one_eye, packed };
+std::atomic<PresentLayout> present_layout{PresentLayout::undecided};
+// Generated stereo needs the packed present. Without it the native ring
+// publishes the eyes, and the frame generation inputs are not collected.
+// The two publishers share object names, so the first one keeps the session.
+bool native_stereo_session() {
+  if (native_original_ring_owner.load(std::memory_order_acquire)) return true;
+  return streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) &&
+      swapchain_render_extent_enabled.load(std::memory_order_acquire) &&
+      present_layout.load(std::memory_order_acquire) == PresentLayout::one_eye;
+}
 std::atomic<UINT> swapchain_render_width{1920};
 std::atomic<UINT> swapchain_render_height{2160};
 std::atomic<bool> swapchain_resize_nudge_pending{};
@@ -1319,6 +1336,23 @@ darktidevr::core::SharedMenuPointerStateReader&
 shared_menu_pointer_state_reader() {
   static darktidevr::core::SharedMenuPointerStateReader reader;
   return reader;
+}
+darktidevr::core::SyntheticInputGate& synthetic_input_gate() {
+  static darktidevr::core::SyntheticInputGate gate;
+  return gate;
+}
+std::uint64_t steady_now_ns() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+// Result of a read whose sample is synthetic and was not permitted. The
+// outputs are neutral. Lua's darktidevr_synthetic_lock.lua holds the same code.
+constexpr int kSyntheticInputBlocked = 4;
+bool synthetic_input_blocked(darktidevr::core::InputSource source) {
+  return source != darktidevr::core::InputSource::live &&
+         !synthetic_input_gate().admit(source, steady_now_ns());
 }
 darktidevr::core::GameplayInputMapper& gameplay_input_mapper() {
   static darktidevr::core::GameplayInputMapper mapper;
@@ -3018,6 +3052,9 @@ void initialize_streamline_probe(void* present_target,
   streamline_stereo_swapchain_probe_requested.store(
       play_default_flag(stereo_swapchain_flag_path, true),
       std::memory_order_release);
+  present_packing_forced.store(
+      play_default_flag(stereo_swapchain_flag_path, false),
+      std::memory_order_release);
   const auto stereo_stage_flag_path =
       flag_directory + L"..\\darktidevr_streamline_stereo_stage_probe.flag";
   streamline_stereo_stage_probe_requested.store(
@@ -4475,16 +4512,19 @@ void dump_cluster_compute_shader_if_target(
   CloseHandle(shader_file);
 }
 
+// Any pixel shader paired with the raster vertex shader is dumped, known or
+// not: a game update can recompile one stage and leave the other alone.
 void dump_cluster_graphics_shaders_if_target(
     const D3D12_SHADER_BYTECODE& vertex_shader,
     const D3D12_SHADER_BYTECODE& pixel_shader) {
   if (cluster_trace_log == INVALID_HANDLE_VALUE ||
-      hash_bytecode(vertex_shader) != kClusterLightRasterVertexShader ||
-      hash_bytecode(pixel_shader) != kClusterLightRasterPixelShader) {
+      hash_bytecode(vertex_shader) !=
+          darktidevr::producer::kClusterLightRasterVertexShader) {
     return;
   }
-  const auto pair_hash = mix_u64(kClusterLightRasterVertexShader,
-                                 kClusterLightRasterPixelShader);
+  const auto vertex_hash = hash_bytecode(vertex_shader);
+  const auto pixel_hash = hash_bytecode(pixel_shader);
+  const auto pair_hash = mix_u64(vertex_hash, pixel_hash);
   std::scoped_lock lock(vertex_shader_dump_mutex);
   if (!dumped_cluster_graphics_shader_pairs.insert(pair_hash).second) {
     return;
@@ -4512,8 +4552,15 @@ void dump_cluster_graphics_shaders_if_target(
               static_cast<DWORD>(bytecode.BytecodeLength), &written, nullptr);
     CloseHandle(file);
   };
-  write_shader(L"vs", kClusterLightRasterVertexShader, vertex_shader);
-  write_shader(L"ps", kClusterLightRasterPixelShader, pixel_shader);
+  write_shader(L"vs", vertex_hash, vertex_shader);
+  write_shader(L"ps", pixel_hash, pixel_shader);
+  write_cluster_trace_log(
+      "CLUSTER_RASTER_PSO\tvs=%016llx\tps=%016llx\tknown=%u\r\n",
+      static_cast<unsigned long long>(vertex_hash),
+      static_cast<unsigned long long>(pixel_hash),
+      darktidevr::producer::is_cluster_light_raster(vertex_hash, pixel_hash)
+          ? 1u
+          : 0u);
 }
 
 // The shader dumps (vertex, billboard pixel, blended pixel) are diagnostics,
@@ -4945,6 +4992,8 @@ PsoMetadata inspect_pipeline_stream(
         ID3D12RootSignature* value{};
         read = read_stream_subobject(stream, description.SizeInBytes, offset,
                                      value);
+        metadata.root_signature =
+            read ? reinterpret_cast<std::uintptr_t>(value) : 0;
         break;
       }
       case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS:
@@ -5941,6 +5990,8 @@ HRESULT STDMETHODCALLTYPE create_graphics_pipeline_state_hook(
     metadata.billboard_shader = billboard_register.has_value();
     metadata.billboard_register = billboard_register.value_or(UINT_MAX);
     metadata.pixel_shader = hash_bytecode(description->PS);
+    metadata.root_signature =
+        reinterpret_cast<std::uintptr_t>(description->pRootSignature);
     metadata.render_target_count = description->NumRenderTargets;
     metadata.render_target_format = description->NumRenderTargets > 0
                                         ? description->RTVFormats[0]
@@ -6104,6 +6155,8 @@ HRESULT STDMETHODCALLTYPE load_graphics_pipeline_hook(
     metadata.billboard_shader = billboard_register.has_value();
     metadata.billboard_register = billboard_register.value_or(UINT_MAX);
     metadata.pixel_shader = hash_bytecode(description->PS);
+    metadata.root_signature =
+        reinterpret_cast<std::uintptr_t>(description->pRootSignature);
     metadata.render_target_count = description->NumRenderTargets;
     metadata.render_target_format = description->NumRenderTargets > 0
                                         ? description->RTVFormats[0]
@@ -7597,7 +7650,9 @@ void log_cluster_light_raster_bindings(
       }
     }
 
-    if ((root == 0 || root == 2) && trace.graphics_cbvs[root] != 0) {
+    if ((root == trace.cluster_fov_roots[0] ||
+         root == trace.cluster_fov_roots[1]) &&
+        trace.graphics_cbvs[root] != 0) {
       constexpr std::size_t kRasterConstantBytes = 84;
       std::array<std::byte, kRasterConstantBytes> bytes{};
       const auto gpu_address = trace.graphics_cbvs[root];
@@ -7712,6 +7767,7 @@ void queue_cluster_light_visibility_fov_patches(
     return;
   }
   std::array<std::uint64_t, 2> gpu_addresses{};
+  bool new_pass{};
   {
     std::scoped_lock lock(trace_mutex);
     const auto found = command_traces.find(commands);
@@ -7719,8 +7775,18 @@ void queue_cluster_light_visibility_fov_patches(
         !found->second.cluster_light_raster) {
       return;
     }
-    gpu_addresses = {found->second.graphics_cbvs[0],
-                     found->second.graphics_cbvs[2]};
+    const auto& cbvs = found->second.graphics_cbvs;
+    const auto& roots = found->second.cluster_fov_roots;
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+      // An unplaced root stays address 0 and is counted as root_missing.
+      if (roots[i] < cbvs.size()) gpu_addresses[i] = cbvs[roots[i]];
+    }
+    new_pass = !found->second.cluster_pass_counted;
+    found->second.cluster_pass_counted = true;
+  }
+  if (new_pass) {
+    cluster_light_visibility_fix_pass_count.fetch_add(
+        1, std::memory_order_relaxed);
   }
   cluster_light_visibility_fix_target_draw_count.fetch_add(
       1, std::memory_order_relaxed);
@@ -8854,6 +8920,8 @@ void STDMETHODCALLTYPE set_pipeline_state_hook(
       focused) {
     bool metadata_missing{};
     bool cluster_light_raster{};
+    std::uint64_t cluster_pixel_shader{};
+    std::uintptr_t cluster_root_signature{};
     {
       std::scoped_lock lock(pso_mutex);
       const auto found = state
@@ -8863,8 +8931,22 @@ void STDMETHODCALLTYPE set_pipeline_state_hook(
       metadata_missing = state && found == pso_metadata.end();
       cluster_light_raster =
           found != pso_metadata.end() &&
-          found->second.vertex_shader == kClusterLightRasterVertexShader &&
-          found->second.pixel_shader == kClusterLightRasterPixelShader;
+          darktidevr::producer::is_cluster_light_raster(
+              found->second.vertex_shader, found->second.pixel_shader);
+      if (cluster_light_raster) {
+        cluster_pixel_shader = found->second.pixel_shader;
+        cluster_root_signature = found->second.root_signature;
+      }
+    }
+    auto cluster_fov_roots = darktidevr::producer::kNoClusterFovRoots;
+    if (cluster_light_raster) {
+      std::scoped_lock lock(root_signature_mutex);
+      const auto found = root_signature_metadata.find(cluster_root_signature);
+      const RootSignatureMetadata unknown{};
+      const auto& layout =
+          found != root_signature_metadata.end() ? found->second : unknown;
+      cluster_fov_roots = darktidevr::producer::cluster_fov_roots(
+          cluster_pixel_shader, layout.parameters, layout.parameter_count);
     }
     if (metadata_missing) {
       ComPtr<ID3DBlob> blob;
@@ -8882,6 +8964,7 @@ void STDMETHODCALLTYPE set_pipeline_state_hook(
     auto& trace = command_traces[commands];
     trace.pso = reinterpret_cast<std::uintptr_t>(state);
     trace.cluster_light_raster = cluster_light_raster;
+    trace.cluster_fov_roots = cluster_fov_roots;
     if (focused) {
       write_focused_log("phase=%d\tframe=%llu\tCL=%p\tPSO\tgen=%llu\tpso=%p\r\n",
                         focused_trace_phase.load(std::memory_order_relaxed),
@@ -11328,7 +11411,7 @@ void STDMETHODCALLTYPE execute_command_lists_hook(
     }
     // Snapshot progress must not depend on the short native-Present log burst.
     // Slow startup or opening a menu can exhaust that burst before gameplay.
-    if (requested_eye >= 0 &&
+    if (requested_eye >= 0 && !native_stereo_session() &&
         streamline_input_snapshot_probe_requested.load(
             std::memory_order_acquire)) {
       schedule_streamline_input_snapshot(
@@ -11355,16 +11438,21 @@ void STDMETHODCALLTYPE execute_command_lists_hook(
   if (requested_eye >= 0 && completed_back_buffer) {
     end_gpu_eye_profile(requested_eye, queue);
     if (native_original_ring &&
-        !darktidevr::producer::generated_stereo_enabled() &&
+        darktidevr::producer::native_original_ring_selected(
+            native_stereo_session(), streamline_persistent_requested.load(),
+            darktidevr::producer::generated_stereo_enabled()) &&
         current_presentation_mode.load(std::memory_order_relaxed) == 1 &&
         named_eye_final_index(completed_back_buffer.Get()) == requested_eye) {
       // This publication is independent of the legacy single-slot admission.
       // Retain that channel for dimensions, menu transitions and fallback.
-      (void)native_original_ring->capture(queue, original_execute_command_lists,
-          completed_back_buffer.Get(), completed_source_state,
-          static_cast<unsigned>(requested_eye),
-          {present_count.load(std::memory_order_relaxed), requested_pose_sequence,
-           current_gameplay_generation.load(std::memory_order_acquire)});
+      if (native_original_ring->capture(queue, original_execute_command_lists,
+              completed_back_buffer.Get(), completed_source_state,
+              static_cast<unsigned>(requested_eye),
+              {present_count.load(std::memory_order_relaxed), requested_pose_sequence,
+               current_gameplay_generation.load(std::memory_order_acquire)}) ==
+          darktidevr::producer::NativeOriginalRing::Result::published) {
+        native_original_ring_owner.store(true, std::memory_order_release);
+      }
     }
     std::uint64_t ready_before{};
     {
@@ -11472,9 +11560,9 @@ void log_swapchain_extent_query(const char* api, const void* caller,
       static_cast<unsigned long long>(width), height);
 }
 
-bool engine_eye_backbuffer_caller(const void* caller) {
-  if (!streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) ||
-      !swapchain_render_extent_enabled.load(std::memory_order_acquire)) return false;
+// The FidelityFX swapchain wrapper is the only place the engine's backbuffer
+// queries can be told apart from Streamline's and DXGI's own.
+bool engine_backbuffer_wrapper(const void* caller) {
   HMODULE module{};
   wchar_t path[MAX_PATH]{};
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -11484,6 +11572,48 @@ bool engine_eye_backbuffer_caller(const void* caller) {
   const auto* leaf = wcsrchr(path, L'\\');
   return _wcsicmp(leaf ? leaf + 1 : path,
       L"amd_fidelityfx_framegeneration_dx12.dll") == 0;
+}
+
+bool engine_eye_backbuffer_caller(const void* caller) {
+  return streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire) &&
+      swapchain_render_extent_enabled.load(std::memory_order_acquire) &&
+      engine_backbuffer_wrapper(caller);
+}
+
+// Packing needs two things. The engine's wrapper must fetch this swapchain's
+// buffers, because that call is where it is handed a private eye-sized one; the
+// wrapper's DLL describing the swapchain or being on the stack proves nothing.
+// And generated stereo, the only user of a packed present, must be able to run.
+// Anything else leaves the present one eye wide. The stack is only logged.
+UINT swapchain_resize_width(const IDXGISwapChain* swapchain) {
+  const bool requested =
+      streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire);
+  const bool fetched = engine_wrapped_swapchain.load(std::memory_order_acquire) ==
+      reinterpret_cast<std::uintptr_t>(swapchain);
+  const bool forced = present_packing_forced.load(std::memory_order_acquire);
+  const bool generated = darktidevr::producer::generated_stereo_enabled();
+  const bool packed = requested && fetched && (forced || generated);
+  std::array<void*, 32> frames{};
+  const auto count = CaptureStackBackTrace(
+      0, static_cast<DWORD>(frames.size()), frames.data(), nullptr);
+  const bool on_stack = std::any_of(frames.begin(), frames.begin() + count,
+                                    engine_backbuffer_wrapper);
+  const auto width = darktidevr::core::streamline_resize_width(
+      camera_input_width.load(std::memory_order_relaxed), requested, packed);
+  swapchain_present_width.store(width, std::memory_order_relaxed);
+  present_layout.store(packed ? PresentLayout::packed : PresentLayout::one_eye,
+                       std::memory_order_release);
+  write_streamline_probe_log(
+      "PRESENT_PACKING\trequested=%u\twrapper_getbuffer=%u\tgenerated_stereo=%u"
+      "\tforced=%u\tpacked=%u\tpresent_width=%u\twrapper_on_stack_unused=%u\r\n",
+      requested ? 1U : 0U, fetched ? 1U : 0U, generated ? 1U : 0U,
+      forced ? 1U : 0U, packed ? 1U : 0U, width, on_stack ? 1U : 0U);
+  return width;
+}
+
+// Whether the engine really draws into a private eye-sized backbuffer.
+bool engine_backbuffer_packed() {
+  return present_layout.load(std::memory_order_acquire) == PresentLayout::packed;
 }
 
 bool engine_eye_backbuffer_extent(UINT width, UINT height) {
@@ -11502,6 +11632,10 @@ HRESULT STDMETHODCALLTYPE swapchain_get_buffer_hook(IDXGISwapChain* swapchain,
       const auto description = resource->GetDesc();
       log_swapchain_extent_query("GetBuffer", _ReturnAddress(), swapchain,
                                 index, description.Width, description.Height);
+      if (engine_backbuffer_wrapper(_ReturnAddress())) {
+        engine_wrapped_swapchain.store(reinterpret_cast<std::uintptr_t>(swapchain),
+                                       std::memory_order_release);
+      }
       if (description.Width <= UINT_MAX && engine_eye_backbuffer_caller(_ReturnAddress()) &&
           engine_eye_backbuffer_extent(static_cast<UINT>(description.Width), description.Height)) {
         ComPtr<ID3D12Device> device;
@@ -11554,6 +11688,10 @@ HRESULT STDMETHODCALLTYPE swapchain_get_desc_hook(IDXGISwapChain* swapchain,
 HRESULT STDMETHODCALLTYPE swapchain_get_desc1_hook(IDXGISwapChain1* swapchain,
                                                    DXGI_SWAP_CHAIN_DESC1* description) {
   const auto result = original_swapchain_get_desc1(swapchain, description);
+  if (SUCCEEDED(result) && description) {
+    log_swapchain_extent_query("GetDesc1", _ReturnAddress(), swapchain, UINT_MAX,
+                              description->Width, description->Height);
+  }
   if (SUCCEEDED(result) && description && engine_eye_backbuffer_caller(_ReturnAddress()) &&
       engine_eye_backbuffer_extent(description->Width, description->Height)) {
     description->Width = camera_input_width.load(std::memory_order_relaxed);
@@ -11569,7 +11707,7 @@ HRESULT STDMETHODCALLTYPE resize_buffers_hook(IDXGISwapChain* swapchain,
   const auto requested_width = width;
   const auto requested_height = height;
   if (swapchain_render_extent_enabled.load(std::memory_order_acquire)) {
-    width = swapchain_present_width.load(std::memory_order_relaxed);
+    width = swapchain_resize_width(swapchain);
     height = swapchain_render_height.load(std::memory_order_relaxed);
   }
   const auto frame = present_count.load(std::memory_order_relaxed);
@@ -11626,7 +11764,7 @@ HRESULT STDMETHODCALLTYPE resize_buffers1_hook(
   const auto requested_width = width;
   const auto requested_height = height;
   if (swapchain_render_extent_enabled.load(std::memory_order_acquire)) {
-    width = swapchain_present_width.load(std::memory_order_relaxed);
+    width = swapchain_resize_width(swapchain);
     height = swapchain_render_height.load(std::memory_order_relaxed);
   }
   const auto frame = present_count.load(std::memory_order_relaxed);
@@ -13227,8 +13365,7 @@ HRESULT STDMETHODCALLTYPE present_hook(IDXGISwapChain* swapchain,
   // loading screens must reach DXGI from that current buffer too; otherwise
   // skipping the eye mirror leaves the last world image on the desktop.
   const bool engine_flat_mirror = darktidevr::producer::engine_flat_mirror_required(
-      streamline_stereo_swapchain_probe_requested.load(std::memory_order_acquire),
-      presentation_mode);
+      engine_backbuffer_packed(), presentation_mode);
   if (!darktidevr::producer::suppress_gameplay_mirror(
           gameplay_mirror_suppression_requested(), presentation_mode) &&
       (engine_flat_mirror || (presentation_mode !=
@@ -13985,13 +14122,15 @@ int install_hooks(ID3D12Device* supplied_device = nullptr) {
           GetPrivateProfileIntW(L"probe", L"disabled", 0, flag.c_str()) == 1);
     }
   }
-  if (!native_original_ring && !streamline_persistent_requested.load(std::memory_order_acquire)) {
+  // Built by default: a session without frame generation publishes through it.
+  // A present flag file still decides.
+  if (!native_original_ring) {
     auto ring_flag = module_path(native_capture_module);
     const auto separator = ring_flag.find_last_of(L"\\/");
     if (separator != std::wstring::npos) {
       ring_flag.resize(separator + 1);
       ring_flag += L"darktidevr_native_original_ring.flag";
-      if (GetPrivateProfileIntW(L"probe", L"enabled", 0, ring_flag.c_str()) != 0) {
+      if (GetPrivateProfileIntW(L"probe", L"enabled", 1, ring_flag.c_str()) != 0) {
         native_original_ring = std::make_unique<darktidevr::producer::NativeOriginalRing>();
       }
     }
@@ -14130,7 +14269,8 @@ int install_hooks(ID3D12Device* supplied_device = nullptr) {
                      reinterpret_cast<void**>(
                          &original_create_descriptor_heap)) != MH_OK) ||
       ((kInstallDiagnosticRenderHooks || kMenuLayerConsumerProbeEnabled ||
-        install_cluster_trace_hooks) &&
+        install_cluster_trace_hooks ||
+        install_cluster_light_visibility_fix_hooks) &&
        MH_CreateHook(device_vtable[16], &create_root_signature_hook,
                     reinterpret_cast<void**>(
                         &original_create_root_signature)) != MH_OK) ||
@@ -17217,7 +17357,12 @@ extern "C" __declspec(dllexport) int dtvr_set_swapchain_render_extent(
   if (!extent.eye_width) return 1;
   camera_input_width.store(extent.eye_width, std::memory_order_relaxed);
   camera_input_height.store(extent.height, std::memory_order_relaxed);
-  swapchain_present_width.store(extent.present_width, std::memory_order_relaxed);
+  // The next resize decides whether the present really is packed.
+  swapchain_present_width.store(
+      darktidevr::core::streamline_resize_width(
+          extent.eye_width, extent.present_width != extent.eye_width,
+          engine_backbuffer_packed()),
+      std::memory_order_relaxed);
   {
     std::scoped_lock lock(boundary_census_log_mutex);
     if (boundary_census_log != INVALID_HANDLE_VALUE) {
@@ -17252,7 +17397,8 @@ extern "C" __declspec(dllexport) int dtvr_set_swapchain_render_extent(
       width, height, extent.present_width, extent.height);
   write_streamline_probe_log(
       "STEREO_RENDER_EXTENT\tengine=%ux%u\tpresent=%ux%u\tisolated_window_extent=1\r\n",
-      extent.eye_width, extent.height, extent.present_width, extent.height);
+      extent.eye_width, extent.height,
+      swapchain_present_width.load(std::memory_order_relaxed), extent.height);
   return 0;
 }
 extern "C" __declspec(dllexport) int dtvr_enable_boundary_census() {
@@ -17488,6 +17634,25 @@ dtvr_boundary_tag_reset_count() {
 extern "C" __declspec(dllexport) int dtvr_boundary_last_capture_result() {
   return boundary_last_capture_result.load(std::memory_order_relaxed);
 }
+// Lua widens the light frustum only while this returns 1. A failure counted
+// anywhere on the way to the patch ends it at once.
+extern "C" __declspec(dllexport) int
+dtvr_cluster_light_visibility_fix_covered() {
+  if (!cluster_light_visibility_fix_active.load(std::memory_order_acquire)) {
+    return 0;
+  }
+  static std::mutex mutex;
+  static darktidevr::producer::ClusterFixCoverage coverage;
+  std::scoped_lock lock(mutex);
+  return coverage.sample(
+             boundary_arm_count.load(std::memory_order_relaxed),
+             cluster_light_visibility_fix_pass_count.load(
+                 std::memory_order_relaxed),
+             cluster_light_visibility_fix_reject_count.load(
+                 std::memory_order_relaxed))
+             ? 1
+             : 0;
+}
 extern "C" __declspec(dllexport) unsigned long long dtvr_ready_value() {
   std::scoped_lock lock(state_mutex);
   return ready_value;
@@ -17676,6 +17841,13 @@ extern "C" __declspec(dllexport) unsigned long long
 dtvr_focused_trace_count() {
   return focused_trace_count.load(std::memory_order_relaxed);
 }
+// Opens the synthetic input lock for the next read of a synthetic sample, or
+// closes it. Lua calls this right before a read, with the answer it just got
+// from the game mode and the session (darktidevr_synthetic_lock.lua).
+extern "C" __declspec(dllexport) int dtvr_permit_synthetic_input(int allowed) {
+  synthetic_input_gate().permit(allowed == 1, steady_now_ns());
+  return 0;
+}
 int read_head_pose(float* values, unsigned long long* sequence,
                    unsigned long long* transport_generation) {
   if (!values || !sequence) {
@@ -17702,6 +17874,18 @@ int read_head_pose(float* values, unsigned long long* sequence,
     write_streamline_probe_log("HEAD_POSE_READ\tpresent_frame=%llu\tresult=0\tsequence=%llu\r\n",
         static_cast<unsigned long long>(present_count.load(std::memory_order_relaxed)),
         static_cast<unsigned long long>(sample.sequence));
+  }
+  // A synthetic head turns the aim and walks the character, so a locked one is
+  // level and still. It keeps its projection and sequence: the unattended run
+  // still renders. The body offset holds, because consumers integrate it.
+  static darktidevr::math::Vec3 last_admitted_body_offset{};
+  const bool blocked = synthetic_input_blocked(sample.source);
+  if (blocked) {
+    sample.pose = {};
+    sample.pose.orientation.w = 1.0F;
+    sample.body_follow_offset = last_admitted_body_offset;
+  } else {
+    last_admitted_body_offset = sample.body_follow_offset;
   }
   values[0] = sample.pose.position.x;
   values[1] = sample.pose.position.y;
@@ -17732,7 +17916,7 @@ int read_head_pose(float* values, unsigned long long* sequence,
   if (transport_generation) {
     *transport_generation = sample.transport_generation;
   }
-  return 0;
+  return blocked ? kSyntheticInputBlocked : 0;
 }
 extern "C" __declspec(dllexport) int dtvr_read_head_pose(
     float* values, unsigned long long* sequence) {
@@ -17756,6 +17940,14 @@ int read_controller_state(
   darktidevr::core::SharedControllerState sample{};
   if (!shared_controller_state_reader().read(sample)) {
     return 2;
+  }
+  const bool blocked = synthetic_input_blocked(sample.source);
+  if (blocked) {
+    for (auto& hand : sample.hands) {
+      hand = {};
+      hand.body_aim_pose.orientation.w = 1.0F;
+      hand.body_grip_pose.orientation.w = 1.0F;
+    }
   }
   // Gameplay consumes recenter-relative Darktide-basis poses. The absolute
   // OpenXR LOCAL poses remain in the shared mapping for the XR menu adapter.
@@ -17789,7 +17981,7 @@ int read_controller_state(
   if (transport_generation) {
     *transport_generation = sample.transport_generation;
   }
-  return 0;
+  return blocked ? kSyntheticInputBlocked : 0;
 }
 extern "C" __declspec(dllexport) int dtvr_read_controller_state(
     float* values, unsigned int* tracking_flags, unsigned int* buttons,
@@ -17818,6 +18010,11 @@ int read_menu_pointer_state(unsigned int* values,
   darktidevr::core::SharedMenuPointerState sample{};
   if (!shared_menu_pointer_state_reader().read(sample)) {
     return 2;
+  }
+  // Nothing is written: Lua then treats the pointer as absent, and takes the
+  // press counters as a new baseline once the pointer is admitted again.
+  if (synthetic_input_blocked(sample.source)) {
+    return kSyntheticInputBlocked;
   }
   values[0] = sample.active ? 1U : 0U;
   values[1] = sample.source_x;
@@ -17883,9 +18080,11 @@ static int read_mapped_controller_input(
           std::chrono::steady_clock::now().time_since_epoch())
           .count());
   constexpr std::uint64_t maximum_controller_age_ns = 100'000'000ULL;
-  const auto available =
+  const auto fresh =
       read_available && darktidevr::core::controller_state_is_fresh(
                             sample, now_ns, maximum_controller_age_ns);
+  const auto blocked = fresh && synthetic_input_blocked(sample.source);
+  const auto available = fresh && !blocked;
   const auto frame = available
                          ? mapper.update(sample, gameplay_active != 0)
                          : mapper.reset();
@@ -17907,7 +18106,8 @@ static int read_mapped_controller_input(
   }
   // Lua's pose observation may still have the previous generation. Signal the
   // button reader's own transition so its cancellation cannot finish a charge.
-  return !available ? 2 : frame.publisher_changed ? 3 : 0;
+  return blocked ? kSyntheticInputBlocked
+                 : !available ? 2 : frame.publisher_changed ? 3 : 0;
 }
 extern "C" __declspec(dllexport) int dtvr_read_gameplay_input(
     int gameplay_active, unsigned long long* pressed,

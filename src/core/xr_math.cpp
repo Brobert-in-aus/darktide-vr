@@ -83,6 +83,13 @@ Vec3 rotate(Quaternion rotation, Vec3 value) {
   return rotate_normalized(normalized(rotation), value);
 }
 
+float angle_between(Quaternion first, Quaternion second) {
+  const auto relative =
+      hamilton(conjugate(normalized(first)), normalized(second));
+  return 2.0F * std::atan2(length({relative.x, relative.y, relative.z}),
+                           std::abs(relative.w));
+}
+
 Vec3 openxr_to_darktide(Vec3 value) {
   return {value.x, -value.z, value.y};
 }

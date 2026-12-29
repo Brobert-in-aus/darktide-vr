@@ -312,6 +312,7 @@ end
 function MenuInput.install(mod, presentation)
     local state = {}
     local startup = {}
+    presentation.startup_request = startup
     local files = Mods and Mods.lua and Mods.lua.io
     if files then
         local path = "./../mods/darktidevr/darktidevr_start_character.flag"

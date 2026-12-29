@@ -40,7 +40,11 @@ int main() {
     sample.hands[1].thumbstick_x = -0.25F;
     sample.hands[1].thumbstick_y = 1.0F;
     sample.hands[1].buttons = controller_primary | controller_stick_click;
+    sample.source = InputSource::live;
     expect(valid_controller_state(sample), "Valid sample was rejected");
+    auto unknown_source = sample;
+    unknown_source.source = static_cast<InputSource>(2);
+    expect(!valid_controller_state(unknown_source), "Unknown input source was accepted");
     expect(controller_state_is_fresh(sample, 1'010'000, 20'000),
            "Fresh sample was rejected");
     expect(!controller_state_is_fresh(sample, 1'030'001, 20'000),

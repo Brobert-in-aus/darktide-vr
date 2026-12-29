@@ -26,9 +26,12 @@ for i = 1, #arg do
     local text = file:read('*all'); file:close()
     local position = 1
     while true do
+        -- hook_action is controller aim's mod:hook for an optional class.
         local start, finish = text:find('mod:hook[_%a]*%(', position)
+        local wrapped, wrapped_finish = text:find('hook_action%(', position)
+        if wrapped and (not start or wrapped < start) then start, finish = wrapped, wrapped_finish end
         if not start then break end
-        local kind = text:sub(start + 4, finish - 1)
+        local kind = start == wrapped and 'hook' or text:sub(start + 4, finish - 1)
         position = finish + 1
         if kind == 'hook' or kind == 'hook_safe' or kind == 'hook_origin' then
             -- The object expression runs to the first comma outside brackets.

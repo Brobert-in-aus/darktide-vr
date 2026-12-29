@@ -26,6 +26,14 @@ int main(int argc, char** argv) {
   try {
     const bool typeless = argc == 2 && std::string_view(argv[1]) == "typeless";
     darktidevr::tests::isolate_transports();
+    using darktidevr::producer::native_original_ring_selected;
+    if (!native_original_ring_selected(true, true, true) ||
+        !native_original_ring_selected(false, false, false) ||
+        native_original_ring_selected(false, true, false) ||
+        native_original_ring_selected(false, false, true)) {
+      throw std::runtime_error(
+          "A session without a packed present must publish through the ring");
+    }
     ComPtr<IDXGIFactory4> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
     ComPtr<IDXGIAdapter> warp;

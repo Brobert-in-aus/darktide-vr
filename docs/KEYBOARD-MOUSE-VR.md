@@ -14,9 +14,11 @@ Not established remain unverified.
 A new **Experimental features** submenu is the last group before the combat
 controller bindings. Setting ids are unchanged, so saved values carry over.
 
+- **Recentre view** keybind, default `Z`, in **Movement and turning**: it works
+  with controllers too, so it cannot sit under the toggle, which hides its
+  children while off. `Z` has no stock gameplay binding; menu views use it, and
+  the keybind is not global.
 - **Keyboard and mouse in VR** (off by default). Its children appear under it:
-  - **Recentre view** keybind, default `Z`, directly below the toggle. `Z` has no
-    stock gameplay binding; menu views use it, and the keybind is not global.
   - **Disable controllers** (on by default). Off, the controllers keep every
     normal function, including hand aim, laser and buttons, and simply add to
     keyboard and mouse. Conflicts between the two are accepted by design.
@@ -155,6 +157,11 @@ applies it like a runtime recentre: position and facing are rebased on the
 current head. The resulting recenter generation turns the anchor so that view
 looks along the unchanged aim, and levels any mouse camera pitch. A runtime
 recentre in this mode does the same.
+
+With controllers the same request comes from the key, from holding both stick
+clicks for a second (`darktidevr_view_recenter.lua`) and from the calibration.
+There the head is the aim, so the anchor turns by the head yaw the recentre
+removed: the character, the view and both hands keep their world heading.
 
 ## Presentation
 

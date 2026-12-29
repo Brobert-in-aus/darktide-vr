@@ -1,5 +1,36 @@
 # Project working agreements
 
+Darktide VR makes Warhammer 40,000: Darktide playable in VR: a Lua mod and a
+native D3D12 DLL render both eyes inside the game, and a separate OpenXR viewer
+sends them to the headset.
+
+## Where to go
+
+| Task | Read |
+| --- | --- |
+| Understand the system, or find where to change something (controls, turning, HUD, aim, one eye looks wrong) | [architecture map](docs/ARCHITECTURE.md) |
+| Prove a change is safe | below: Build and test, then Lua and visual acceptance |
+| Start a live headset session | Live XR readiness below; on VDXR with a Quest also [live XR on Quest](docs/LIVE-XR-QUEST.md) |
+| Run the game unattended (hub or shooting range), one folder of evidence per run | [test lab](docs/TEST-LAB.md) |
+| Deploy to the game, roll back | [deployment transactions](docs/DEPLOYMENT-TRANSACTIONS.md) |
+| Find older notes and contracts | [documentation index](docs/README.md) |
+
+## Build and test
+
+Windows x64. In a Claude Code shell, unset `NoDefaultCurrentDirectoryInExePath`
+first, or the LuaJIT build fails. Skip `capstone`/`pefile` and one suite is
+silently left out.
+
+```powershell
+tools/lua/build-luajit.ps1
+tools/dependencies/get-dxc-runtime.ps1
+python -m venv build/venv
+build/venv/Scripts/python.exe -m pip install -r tools/stereo/requirements-analysis.txt capstone pefile
+cmake --preset windows-vs2022 -DDARKTIDEVR_ENABLE_HEADSET_TESTS=OFF "-DPython3_EXECUTABLE=$PWD/build/venv/Scripts/python.exe"
+cmake --build --preset windows-vs2022-release
+ctest --test-dir build/windows-vs2022 -C Release -j 12
+```
+
 ## Ownership and validation
 
 - Use one branch or worktree per task that changes files. Read-only reviews may
@@ -18,24 +49,20 @@
   `tools/unattended/invoke-unattended-preflight.ps1` in its default Ready mode.
 - Readiness depends on which OpenXR runtime the machine is registered against,
   and the preflight decides that from the active manifest rather than from what
-  is installed. **VDXR** requires Virtual Desktop Streamer, exactly one
-  authorized Quest, and a renderable OpenXR session. **SteamVR**
+  is installed. **SteamVR**
   (`steamxr_win64.json`, which is the Steam Frame path) requires the Steam
   manifest and a live `vrserver`; there is no Streamer, no ADB and no proximity
   override on that path, so the transport, the override and the power dump are
   skipped and the bounded XR smoke is what proves a headset is really there and
-  rendering. Any other runtime is refused. Do not commit device identifiers.
-- Apply `tools/quest/set-proximity-override.ps1 -Action Disable`, then `-Action
-  Status` at the start of a live development session. This is a Quest
-  procedure and does not apply to a Steam Frame; whatever keeps a Frame awake
-  for unattended work has not been found yet. The preflight also applies
-  the override and checks power state. Restore automation when development ends.
+  rendering. **Pimax** (`PiOpenXR_64.json`) requires its manifest and a live
+  `pi_server`, skips the same Quest steps, and relies on the same smoke. Any
+  other runtime is refused. Do not commit device identifiers.
+  VDXR requirements: [live XR on Quest](docs/LIVE-XR-QUEST.md).
 - Recheck readiness after a disconnect, runtime/streamer change, headset sleep,
   or before a new unattended session. An unchanged live session need not repeat
   the smoke test before every edit or sync.
-- VD suspension during Quest passthrough is recoverable: resume streaming and
-  retry. Do not restart VD solely because of suspension. Use `-Mode Inventory`
-  for observation during an existing session; it does not certify readiness.
+- Use `-Mode Inventory` for observation during an existing session; it does not
+  certify readiness.
 
 ## Lua and visual acceptance
 

@@ -1,7 +1,9 @@
 -- Local camera-only input. No character liveness requirement, combat cache
 -- writes, target selection or camera-orientation override belongs here.
 local Spectator = {}
-function Spectator.native_reader(ffi,library)
+-- `guard` runs the native read; the synthetic input lock passes its own.
+function Spectator.native_reader(ffi,library,guard)
+    guard=guard or function(native,...) return native(...) end
     local ok,read=pcall(function() return library.dtvr_read_spectator_input end)
     if not ok or not read then return function() return 2,0,0 end end
     local pressed,held,released,sequence,generation=ffi.new('unsigned long long[1]'),
@@ -9,7 +11,7 @@ function Spectator.native_reader(ffi,library)
         ffi.new('unsigned long long[1]'),ffi.new('unsigned long long[1]')
     local movement,stick=ffi.new('float[2]'),ffi.new('float[3]')
     return function(enabled)
-        local status=read(enabled and 1 or 0,pressed,held,released,sequence,movement,generation,stick)
+        local status=guard(read,enabled and 1 or 0,pressed,held,released,sequence,movement,generation,stick)
         return status,tonumber(held[0]),tonumber(generation[0]),tonumber(stick[0]),tonumber(stick[1]),stick[2]==1
     end
 end

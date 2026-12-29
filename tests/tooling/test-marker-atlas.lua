@@ -18,7 +18,13 @@ local api = {
         create_viewport_renderer = function() return {gui = "queue_gui", gui_retained = "retained"} end,
         create_resource_renderer = function() return {gui = "queue_gui", render_target = "capture",
             base_render_pass = "pass", render_pass_flag = "flag", render_target_material = "rt_mat"} end,
-        destroy = record("renderer_destroy")},
+        -- As 1.14: the GUIs go only when asked for, the target is returned.
+        -- 1.13 ignores the third argument and returns nothing.
+        destroy = function(renderer, world, destroy_gui)
+            record("renderer_destroy")(renderer, world, destroy_gui)
+            assert(renderer.render_target_material == nil, "the target material is destroyed twice")
+            return renderer.render_target
+        end},
     Renderer = {create_resource = record("create_resource", "display"),
         copy_render_target_rect = record("copy"), destroy_resource = record("destroy_resource")},
     World = {create_world_gui = record("create_world_gui", "world_gui"), destroy_gui = record("destroy_gui")},
@@ -121,8 +127,16 @@ assert(Atlas.ensure("game_world"))
 
 -- A different world rebuilds; destroy restores ownership and releases all.
 local resource = state.resource
+local first_release = #calls + 1
 Atlas.destroy()
 assert(resource.render_target == "capture" and find("destroy_gui")[2] == "world_gui")
+local released = {}
+for i = first_release, #calls do
+    local call = calls[i]
+    if call.name == "destroy_resource" then released[call[1]] = (released[call[1]] or 0) + 1 end
+end
+assert(released.capture == 1, "the capture target 1.14 hands back was not released")
+assert(find("renderer_destroy")[3] == true, "the queue renderer's GUIs stay alive on 1.14")
 assert(find("destroy_resource")[1] == "display" and find("destroy_world")[2] == "render_world")
 assert(state.resource == nil and not state.ready and #state.shown == 0)
 assert(next(state.applied) == nil, "the stamps die with the instances")

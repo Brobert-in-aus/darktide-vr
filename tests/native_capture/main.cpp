@@ -5,24 +5,169 @@
 #include "../isolated_transports.h"
 #include <Windows.h>
 #include <d3d12.h>
+#include <dxgi1_4.h>
 #include <wrl/client.h>
 
 #include "core/shared_controller_state.h"
+#include "core/shared_head_pose.h"
 #include "core/shared_menu_pointer_state.h"
 #include "core/shared_gameplay_aim_state.h"
 
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string_view>
 #include <stdexcept>
 
 using Microsoft::WRL::ComPtr;
 
+namespace {
+// Loads and installs a private copy, so its flag files are the test's own.
+int install_copy(const std::filesystem::path& library, const wchar_t* name,
+                 const wchar_t* flag_name, const char* flag, HMODULE* loaded) {
+  const auto root = std::filesystem::temp_directory_path() /
+      (L"darktidevr-native-capture-" + std::to_wstring(GetCurrentProcessId())) /
+      name;
+  std::filesystem::create_directories(root / L"bin");
+  const auto copy = root / L"bin" / library.filename();
+  std::filesystem::copy_file(library, copy,
+      std::filesystem::copy_options::overwrite_existing);
+  if (flag) std::ofstream(root / flag_name) << flag;
+  const auto module = LoadLibraryW(copy.c_str());
+  const auto install = module ? reinterpret_cast<int (*)()>(
+                                    GetProcAddress(module, "dtvr_install"))
+                              : nullptr;
+  if (!install) throw std::runtime_error("Could not load the isolated DLL");
+  if (loaded) *loaded = module;
+  return install();
+}
+
+// The engine must never see a packed width. It is hidden only in a GetBuffer
+// call from its FidelityFX wrapper, and only generated stereo needs it. The
+// forced mode has the flag file that stands in for generated stereo.
+void check_present_packing(const std::filesystem::path& library,
+                           const wchar_t* wrapper_path, bool forced) {
+  HMODULE module{};
+  if (install_copy(library, forced ? L"forced" : L"default",
+                   L"darktidevr_streamline_stereo_swapchain_probe.flag",
+                   forced ? "enabled" : nullptr, &module) != 0) {
+    throw std::runtime_error("The packing test could not install the hooks");
+  }
+  const auto set_render_extent =
+      reinterpret_cast<int (*)(unsigned long long, unsigned int)>(
+          GetProcAddress(module, "dtvr_set_swapchain_render_extent"));
+  const auto wrapper = LoadLibraryW(wrapper_path);
+  if (!set_render_extent || !wrapper) {
+    throw std::runtime_error("Could not load the packing test modules");
+  }
+  const auto wrapped_resize =
+      reinterpret_cast<HRESULT (*)(IDXGISwapChain*, UINT, UINT)>(
+          GetProcAddress(wrapper, "fixture_resize_buffers"));
+  const auto wrapped_describe = reinterpret_cast<HRESULT (*)(IDXGISwapChain1*)>(
+      GetProcAddress(wrapper, "fixture_describe"));
+  const auto wrapped_buffer_width = reinterpret_cast<UINT (*)(IDXGISwapChain*)>(
+      GetProcAddress(wrapper, "fixture_buffer_width"));
+  const auto window =
+      CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 640, 640, nullptr,
+                      nullptr, GetModuleHandleW(nullptr), nullptr);
+  D3D12_COMMAND_QUEUE_DESC queue_description{};
+  ComPtr<ID3D12Device> device;
+  ComPtr<ID3D12CommandQueue> queue;
+  ComPtr<IDXGIFactory4> factory;
+  ComPtr<IDXGISwapChain1> swapchain;
+  DXGI_SWAP_CHAIN_DESC1 description{};
+  description.Width = description.Height = 640;
+  description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  description.SampleDesc.Count = 1;
+  description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  description.BufferCount = 2;
+  description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  if (!wrapped_resize || !wrapped_describe || !wrapped_buffer_width || !window ||
+      FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0,
+                               IID_PPV_ARGS(&device))) ||
+      FAILED(device->CreateCommandQueue(&queue_description,
+                                        IID_PPV_ARGS(&queue))) ||
+      FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
+      FAILED(factory->CreateSwapChainForHwnd(queue.Get(), window, &description,
+                                             nullptr, nullptr, &swapchain))) {
+    throw std::runtime_error("Could not create the packing test swapchain");
+  }
+  const auto expect_width = [&](HRESULT result, UINT expected, const char* what) {
+    DXGI_SWAP_CHAIN_DESC1 current{};
+    if (FAILED(result) || FAILED(swapchain->GetDesc1(&current)) ||
+        current.Width != expected) {
+      std::cerr << "resize result=0x" << std::hex << result << std::dec
+                << " width=" << current.Width << '\n';
+      throw std::runtime_error(what);
+    }
+  };
+  if (set_render_extent(1000, 800) != 0) {
+    throw std::runtime_error("Could not set the render extent");
+  }
+  expect_width(swapchain->ResizeBuffers(0, 1000, 800, DXGI_FORMAT_UNKNOWN, 0),
+               1000, "A present the engine reads back must stay one eye wide");
+  // In the live game the wrapper's DLL was found without a single GetBuffer.
+  if (FAILED(wrapped_describe(swapchain.Get()))) {
+    throw std::runtime_error("The wrapper fixture could not describe");
+  }
+  expect_width(wrapped_resize(swapchain.Get(), 1000, 800), 1000,
+               "A wrapper that never fetches a buffer hides nothing");
+  if (wrapped_buffer_width(swapchain.Get()) != 1000) {
+    throw std::runtime_error("The wrapper fixture could not fetch a buffer");
+  }
+  if (forced) {
+    expect_width(wrapped_resize(swapchain.Get(), 1000, 800), 2000,
+                 "A wrapper that fetches buffers must still pack both eyes");
+    if (wrapped_buffer_width(swapchain.Get()) != 1000) {
+      throw std::runtime_error("The engine must receive an eye-sized buffer");
+    }
+  } else {
+    expect_width(wrapped_resize(swapchain.Get(), 1000, 800), 1000,
+                 "Without generated stereo the present must stay one eye wide");
+  }
+  if (set_render_extent(0, 0) != 0) {
+    throw std::runtime_error("Could not restore the render extent");
+  }
+  swapchain.Reset();
+  DestroyWindow(window);
+}
+
+// The launcher writes this file for every run without generated stereo. It asks
+// for nothing, so a driver the generated path does not know must not stop the
+// remaining hooks. The first case shows the strict contract still holds.
+void check_idle_ngx_flag(const std::filesystem::path& library) {
+  const auto installs = [&](const wchar_t* name, const char* flag) {
+    return install_copy(library, name, L"darktidevr_ngx_output_probe.flag", flag,
+                        nullptr);
+  };
+  if (installs(L"strict", "[probe]\ngenerated_stereo=1\n") == 0) {
+    throw std::runtime_error("A requested probe must require its NGX runtime");
+  }
+  if (installs(L"idle", "[probe]\nwait_for_stereo=0\ncopy_output=0\n"
+                        "generated_stereo=0\nobserve_sr_inputs=0\n") != 0) {
+    throw std::runtime_error("An idle NGX flag must not stop the install");
+  }
+}
+}  // namespace
+
 int wmain(int argc, wchar_t** argv) {
   try {
     darktidevr::tests::isolate_transports();
-    if (argc != 2) {
+    if (argc < 2 || argc > 4) {
       throw std::invalid_argument("Expected native capture DLL path");
+    }
+    if (argc == 3 && std::wstring_view(argv[2]) == L"--idle-ngx-flag") {
+      check_idle_ngx_flag(argv[1]);
+      std::cout << "native_capture.idle_ngx_flag=pass\n";
+      return 0;
+    }
+    if (argc == 4) {
+      check_present_packing(argv[1], argv[3],
+                            std::wstring_view(argv[2]) == L"--packing-forced");
+      std::cout << "native_capture.present_packing=pass\n";
+      return 0;
     }
     const auto module = LoadLibraryW(argv[1]);
     if (!module) {
@@ -272,6 +417,7 @@ int wmain(int argc, wchar_t** argv) {
           "Versioned controller-state export must reject null output");
     }
     darktidevr::core::SharedControllerState controller_sample{};
+    controller_sample.source = darktidevr::core::InputSource::live;
     controller_sample.sequence = 42;
     controller_sample.timestamp_ns = 123456789;
     for (auto& hand : controller_sample.hands) {
@@ -328,6 +474,7 @@ int wmain(int argc, wchar_t** argv) {
           "Menu-pointer-state export must reject null output");
     }
     darktidevr::core::SharedMenuPointerState menu_sample{};
+    menu_sample.source = darktidevr::core::InputSource::live;
     menu_sample.sequence = 8;
     menu_sample.timestamp_ns = 456789;
     menu_sample.active = true;
@@ -495,6 +642,138 @@ int wmain(int argc, wchar_t** argv) {
           camera_held != 0 || camera_sequence != 0 || camera_generation != 0 || camera_stick[2] != 0) {
         throw std::runtime_error("Spectator reader admitted expired input");
       }
+    }
+    // Synthetic (test) input: every reader answers 4 with neutral input unless
+    // Lua permitted that one read.
+    {
+      const auto permit = reinterpret_cast<int (*)(int)>(
+          GetProcAddress(module, "dtvr_permit_synthetic_input"));
+      if (!permit) throw std::runtime_error("Missing synthetic input permit export");
+      const auto check = [](bool condition, const char* message) {
+        if (!condition) throw std::runtime_error(message);
+      };
+      using darktidevr::core::InputSource;
+      constexpr int blocked = 4;
+      darktidevr::core::SharedControllerStateWriter writer;
+      controller_sample.source = InputSource::synthetic;
+      controller_sample.hands[1].buttons = 0;
+      // Settles the publisher change, then rearms on a released trigger.
+      permit(1);
+      publish_gameplay(writer, 1, 0);
+      permit(1);
+      check(publish_gameplay(writer, 2, 0) == 0, "Permitted synthetic input was refused");
+      check(publish_gameplay(writer, 3, 1) == blocked && gameplay_pressed == 0 &&
+                gameplay_held == 0 && gameplay_sequence == 0,
+            "One permit admitted a second synthetic read");
+      permit(1);
+      publish_gameplay(writer, 4, 0);
+      controller_sample.hands[0].thumbstick_y = 1.0F;
+      permit(1);
+      check(publish_gameplay(writer, 5, 1) == 0 && (gameplay_pressed & 1ULL) &&
+                (gameplay_held & 1ULL) && gameplay_movement[1] > 0.5F,
+            "Permitted synthetic press did not arrive");
+      permit(0);
+      check(publish_gameplay(writer, 6, 1) == blocked && gameplay_held == 0 &&
+                gameplay_pressed == 0 && (gameplay_released & 1ULL) &&
+                gameplay_movement[0] == 0.0F && gameplay_movement[1] == 0.0F,
+            "A closed lock left a synthetic button or stick held");
+      permit(1);
+      check(publish_gameplay(writer, 7, 1) == 0 && gameplay_held == 0 &&
+                gameplay_pressed == 0,
+            "A button held through the lock fired when it opened again");
+      const auto read_poses = [&] {
+        return read_controller_state_v2(
+            controller_values, controller_tracking_flags, controller_buttons,
+            &controller_sequence, &controller_timestamp_ns,
+            &controller_transport_generation);
+      };
+      controller_sample.hands[1].buttons = darktidevr::core::controller_primary;
+      publish_gameplay(writer, 8, 1);
+      check(read_poses() == blocked && controller_sequence == 8,
+            "Synthetic controller poses were not blocked");
+      for (int hand = 0; hand < 2; ++hand) {
+        check(controller_buttons[hand] == 0 &&
+                  controller_tracking_flags[hand * 2] == 0 &&
+                  controller_tracking_flags[hand * 2 + 1] == 0,
+              "Blocked synthetic hands kept a button or tracking");
+        for (int i = 0; i < 18; ++i) {
+          const float neutral = i == 6 || i == 13 ? 1.0F : 0.0F;
+          check(controller_values[hand * 18 + i] == neutral,
+                "Blocked synthetic hands kept a pose, trigger, grip or stick");
+        }
+      }
+      permit(1);
+      check(read_poses() == 0 && controller_buttons[1] != 0 &&
+                controller_values[34] != 0.0F,
+            "Permitted synthetic controller poses were changed");
+      unsigned long long camera[4]{}, camera_generation{};
+      float camera_movement[2]{}, camera_stick[3]{};
+      check(read_spectator_input(1, &camera[0], &camera[1], &camera[2], &camera[3],
+                                 camera_movement, &camera_generation,
+                                 camera_stick) == blocked &&
+                camera[1] == 0 && camera_stick[0] == 0.0F && camera_stick[2] == 0.0F,
+            "Synthetic input reached the spectator camera");
+
+      menu_sample.source = InputSource::synthetic;
+      menu_sample.sequence = 9;
+      menu_sample.primary_press_sequence = 77;
+      menu_values[8] = 0xabcdefU;
+      check(menu_writer.publish(menu_sample) &&
+                read_menu_pointer_state_v3(menu_values, 13, &menu_sequence,
+                                           &menu_timestamp, &menu_generation) == blocked &&
+                menu_values[8] == 0xabcdefU,
+            "Synthetic menu pointer was not blocked");
+      permit(1);
+      check(read_menu_pointer_state_v3(menu_values, 13, &menu_sequence,
+                                       &menu_timestamp, &menu_generation) == 0 &&
+                menu_values[8] == 77,
+            "Permitted synthetic menu pointer was refused");
+
+      darktidevr::core::SharedHeadPoseWriter head_writer;
+      darktidevr::core::SharedHeadPoseSample head{};
+      head.sequence = 1;
+      head.recenter_generation = 1;
+      head.pose = {{0.0F, 0.38268343F, 0.0F, 0.92387953F}, {0.1F, -0.2F, 0.3F}};
+      head.body_follow_offset = {0.75F, 0.0F, -0.25F};
+      head.render_vertical_fov_radians = 1.7F;
+      head.render_aspect_ratio = 0.8888889F;
+      head.render_width = 2112;
+      head.render_height = 2304;
+      head.render_frusta[0] = {-0.94F, 0.70F, -0.96F, 0.77F};
+      head.render_frusta[1] = {-0.70F, 0.94F, -0.96F, 0.77F};
+      head.floor_eye_height_metres = 1.68F;
+      float head_values[25]{};
+      unsigned long long head_sequence{};
+      check(head_writer.publish(head) &&
+                read_head_pose(head_values, &head_sequence) == blocked &&
+                head_sequence == 1 && head_values[0] == 0.0F &&
+                head_values[2] == 0.0F && head_values[4] == 0.0F &&
+                head_values[6] == 1.0F && head_values[20] == 0.0F &&
+                head_values[7] > 1.0F && head_values[24] == 1.68F,
+            "A blocked synthetic head must be still and keep its projection");
+      permit(1);
+      check(read_head_pose(head_values, &head_sequence) == 0 &&
+                head_values[4] > 0.38F && head_values[20] == 0.75F,
+            "Permitted synthetic head pose was changed");
+      check(read_head_pose(head_values, &head_sequence) == blocked &&
+                head_values[4] == 0.0F && head_values[20] == 0.75F,
+            "The body offset jumped when the lock closed");
+
+      // Live input never needs a permit and never spends one.
+      permit(0);
+      head.source = controller_sample.source = menu_sample.source = InputSource::live;
+      head.sequence = 2;
+      menu_sample.sequence = 10;
+      check(head_writer.publish(head) && read_head_pose(head_values, &head_sequence) == 0 &&
+                head_values[4] > 0.38F,
+            "A closed lock changed a live head pose");
+      check(menu_writer.publish(menu_sample) &&
+                read_menu_pointer_state_v3(menu_values, 13, &menu_sequence,
+                                           &menu_timestamp, &menu_generation) == 0,
+            "A closed lock refused a live menu pointer");
+      check(publish_gameplay(writer, 9, 0) == 0 && publish_gameplay(writer, 10, 1) == 0 &&
+                (gameplay_pressed & 1ULL) && read_poses() == 0 && controller_buttons[1] != 0,
+            "A closed lock changed live controller input");
     }
     float ik_input[17]{0.0F, 0.0F, 1.5F, 0.45F, 0.35F, 1.25F,
                        0.25F, 0.1F, 0.8F, 0.0F, 1.0F, 0.0F,

@@ -527,10 +527,10 @@ if ($StreamlineEyeTargetProbe) {
         -Value 'enabled' -Encoding ascii
     Write-Output 'Isolated gameplay eye targets enabled for this diagnostic.'
 }
-if ($nativeOriginalRingDefault) {
+if ($nativeOriginalRingDefault -or $NoNativeOriginalRing) {
     # The native module reads the flag beside the DLL it was loaded from; both
-    # installed copies get one. Persistent FG launches publish originals through
-    # the continuous submission and never construct this ring.
+    # installed copies get one. Without a flag the ring is on, and publishes only
+    # when the present is not packed for generated stereo.
     foreach ($ringDirectory in @('mods\darktidevr\bin', 'binaries')) {
         $ringFlagPath = Join-Path $GameRoot (Join-Path $ringDirectory 'darktidevr_native_original_ring.flag')
         $ringFlagExisted = Test-Path -LiteralPath $ringFlagPath -PathType Leaf
@@ -539,9 +539,9 @@ if ($nativeOriginalRingDefault) {
             Existed = $ringFlagExisted
             Original = if ($ringFlagExisted) { [IO.File]::ReadAllBytes($ringFlagPath) } else { $null }
         }
-        Set-Content -LiteralPath $ringFlagPath -Value "[probe]`r`nenabled=1" -Encoding ascii
+        Set-Content -LiteralPath $ringFlagPath -Value "[probe]`r`nenabled=$([int]$nativeOriginalRingDefault)" -Encoding ascii
     }
-    Write-Output 'Native original ring enabled for this native stereo run.'
+    Write-Output "Native original ring for this run: $(if ($nativeOriginalRingDefault) { 'on' } else { 'off' })."
 }
 if ($StreamlineStereoSwapchainProbe) {
     $streamlineStereoSwapchainProbeFlagPath = Join-Path $GameRoot `

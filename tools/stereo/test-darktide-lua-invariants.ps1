@@ -643,6 +643,8 @@ if (-not $startHelperSource.Contains(
 }
 $nativeCapturePath = Join-Path $repoRoot 'src\producer\native_capture.cpp'
 $nativeCaptureSource = Get-Content -LiteralPath $nativeCapturePath -Raw
+$clusterLightRasterSource = Get-Content -LiteralPath (
+    Join-Path $repoRoot 'src\producer\cluster_light_raster.h') -Raw
 $d3d12BootstrapPath = Join-Path $repoRoot 'src\producer\d3d12_bootstrap.cpp'
 $d3d12BootstrapSource = Get-Content -LiteralPath $d3d12BootstrapPath -Raw
 if (-not $source.Contains(
@@ -652,11 +654,16 @@ if (-not $source.Contains(
         -not $source.Contains(
             'if presentation.cluster_light_visibility_fix_active then') -or
         -not $source.Contains(
+            'ui_native_capture.dtvr_cluster_light_visibility_fix_covered()) == 1') -or
+        -not $source.Contains(
             'presentation.projection_math.binocular_visibility_scale(left, right_eye)') -or
-        -not $nativeCaptureSource.Contains(
+        -not $clusterLightRasterSource.Contains(
             'constexpr std::uint64_t kClusterLightRasterVertexShader =') -or
-        -not $nativeCaptureSource.Contains('0x5c6cd369626f261aULL') -or
-        -not $nativeCaptureSource.Contains('0xbe559cb63c32aa02ULL') -or
+        -not $clusterLightRasterSource.Contains('0x5c6cd369626f261aULL') -or
+        -not $clusterLightRasterSource.Contains('0xbe559cb63c32aa02ULL') -or
+        -not $clusterLightRasterSource.Contains('0x85789bcdb5887d7dULL') -or
+        -not $nativeCaptureSource.Contains(
+            'darktidevr::producer::is_cluster_light_raster(') -or
         -not $nativeCaptureSource.Contains(
             'queue_cluster_light_visibility_fov_patches(commands)') -or
         -not $nativeCaptureSource.Contains(

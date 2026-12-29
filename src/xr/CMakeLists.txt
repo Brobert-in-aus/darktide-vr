@@ -78,7 +78,10 @@ target_link_libraries(darktidevr-xr-harness PRIVATE
   darktidevr-menu-input darktidevr-synthetic-controller
   darktidevr-synthetic-head darktidevr-tracked-cuff-renderer
   darktidevr-panel-renderer darktidevr-ui-projection
-  darktidevr-runtime-d3d11-diagnostics d3d12 d3dcompiler dxgi dxguid)
+  darktidevr-runtime-d3d11-diagnostics d3d12 d3dcompiler dxgi dxguid delayimp)
+# wmain loads System32's d3d12.dll itself; a static import would bind the proxy
+# d3d12.dll beside the installed viewer before any of our code runs.
+target_link_options(darktidevr-xr-harness PRIVATE /DELAYLOAD:d3d12.dll)
 
 add_custom_command(TARGET darktidevr-xr-harness POST_BUILD
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different

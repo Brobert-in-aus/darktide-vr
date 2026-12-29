@@ -27,6 +27,28 @@ for _,session in ipairs({server,client,missing,broken,invalid}) do
     end
 end
 assert(not context.aim_mode(nil,server) and not context.body_mode(nil,server))
+-- Synthetic input: a range this process owns, and nothing else.
+local function mode_owner(name) return {game_mode_name=function() return name end} end
+for _,range in ipairs({"shooting_range","training_grounds"}) do
+    local allowed,reason=context.synthetic_input(mode_owner(range),server)
+    assert(allowed==true and reason==range)
+    for _,session in ipairs({client,missing,broken,invalid,false}) do
+        allowed,reason=context.synthetic_input(mode_owner(range),session)
+        assert(allowed==false and reason=="no_local_authority")
+    end
+    allowed,reason=context.synthetic_input(mode_owner(range),nil)
+    assert(allowed==false and reason=="no_local_authority")
+end
+for _,mode in ipairs({"hub","prologue_hub","hub_singleplay","coop_complete_objective","survival",
+        "expedition","prologue","default","loading"}) do
+    assert(context.synthetic_input(mode_owner(mode),server)==false)
+end
+for _,owner in ipairs({missing,false,mode_owner(nil),mode_owner(7),
+        {game_mode_name=function() error("mode retiring") end}}) do
+    local allowed,reason=context.synthetic_input(owner,server)
+    assert(allowed==false and reason=="no_game_mode")
+end
+assert(context.synthetic_input(nil,server)==false)
 -- The onboarding hub reports as the hub: same level, template and locomotion.
 assert(context.game_mode_name({game_mode_name=function() return "prologue_hub" end})=="hub")
 assert(context.game_mode_name({game_mode_name=function() return "hub_singleplay" end})=="hub_singleplay")

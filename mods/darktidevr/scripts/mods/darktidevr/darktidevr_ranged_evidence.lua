@@ -29,7 +29,11 @@ function Evidence.install(mod,presentation)
     local instance={rows={},failures=0,total=0}
     instance.hits=mod:io_dofile('darktidevr/scripts/mods/darktidevr/darktidevr_hit_evidence').install(mod,presentation)
     local owner,session
-    local function observe(action,position,rotation,power,charge,t)
+    -- 1.14 moved the time to the front: (dt,t,position,rotation,power,charge).
+    -- Before it: (position,rotation,power,charge,t).
+    local function observe(action,...)
+        local position,rotation,_,charge,t=...
+        if type(position)=='number' then _,t,position,rotation,_,charge=... end
         if not presentation.online_rules.simulation_aim_active(action._player_unit) or
                 (action._unit_data_extension and action._unit_data_extension.is_resimulating) then return end
         -- The same dispatch drives the immersive shot vibration (one hook per method).
@@ -83,7 +87,8 @@ function Evidence.install(mod,presentation)
         local action_name=action._weapon_action_component and action._weapon_action_component.current_action_name
         local muzzle,muzzle_rotation
         if aim and aim.third_person_muzzle then
-            local fired=action._action_component and action._action_component.num_shots_fired
+            local component=aim.shot_component(action)
+            local fired=component and component.num_shots_fired
             -- Stock preparation has already advanced this count; observe the
             -- barrel used by this shot, not the next alternating muzzle.
             muzzle,muzzle_rotation=aim.third_person_muzzle(action,finite(fired) and math.max(0,fired-1) or nil)
@@ -105,9 +110,8 @@ function Evidence.install(mod,presentation)
             end
         end
     end
-    for _,name in ipairs({'action_shoot_hit_scan','action_shoot_pellets','action_shoot_projectile',
-            'action_flamer_gas','action_flamer_gas_burst'}) do
-        mod:hook_safe(require('scripts/extension_systems/weapon/actions/'..name),'_shoot',instance.observe)
+    for _,class in pairs(presentation.controller_aim.ranged_classes) do
+        mod:hook_safe(class,'_shoot',instance.observe)
     end
     mod:command('dtvr_ranged_evidence','Report observed stock ranged dispatches',function()
         local keys={}

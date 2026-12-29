@@ -18,6 +18,7 @@
 #include "window_capture.h"
 #include "capture_worker.h"
 #include "bridge/shared_eye_surfaces.h"
+#include "core/head_recenter.h"
 #include "core/head_tracking.h"
 #include "core/menu_pointer_input.h"
 #include "core/output_layout.h"
@@ -25,6 +26,7 @@
 #include "core/panel_pointer.h"
 #include "core/presentation_policy.h"
 #include "core/reticle_atlas.h"
+#include "core/input_source.h"
 #include "core/shared_controller_state.h"
 #include "core/shared_gameplay_aim_state.h"
 #include "core/shared_head_pose.h"
@@ -179,6 +181,35 @@ inline constexpr const char* kFrameControllerExtensionName =
 inline constexpr const char* kFrameControllerProfilePath =
     "/interaction_profiles/valve/frame_controller_valve";
 
+// What the runtime's optics are, from one valid pair of located views: each
+// eye's own frustum, the angle between the two eye orientations (0 on parallel
+// displays) and the distance between the eyes.
+void report_view_geometry(const std::vector<XrView>& views) {
+  if (views.size() != 2) return;
+  constexpr float kDegrees = 180.0F / 3.14159265358979323846F;
+  for (std::size_t eye = 0; eye < views.size(); ++eye) {
+    const auto& fov = views[eye].fov;
+    std::cout << "openxr.view_fov eye=" << eye
+              << " left_deg=" << fov.angleLeft * kDegrees
+              << " right_deg=" << fov.angleRight * kDegrees
+              << " up_deg=" << fov.angleUp * kDegrees
+              << " down_deg=" << fov.angleDown * kDegrees << '\n';
+  }
+  const auto& left = views[0].pose;
+  const auto& right = views[1].pose;
+  const auto cant = darktidevr::math::angle_between(
+      {left.orientation.x, left.orientation.y, left.orientation.z,
+       left.orientation.w},
+      {right.orientation.x, right.orientation.y, right.orientation.z,
+       right.orientation.w});
+  const auto dx = right.position.x - left.position.x;
+  const auto dy = right.position.y - left.position.y;
+  const auto dz = right.position.z - left.position.z;
+  std::cout << "openxr.view_geometry cant_deg=" << cant * kDegrees
+            << " eye_separation_mm="
+            << std::sqrt(dx * dx + dy * dy + dz * dz) * 1000.0F << '\n';
+}
+
 class OpenXrProbe {
  public:
   explicit OpenXrProbe(
@@ -296,6 +327,14 @@ class OpenXrProbe {
               << XR_VERSION_MAJOR(properties.runtimeVersion) << '.'
               << XR_VERSION_MINOR(properties.runtimeVersion) << '.'
               << XR_VERSION_PATCH(properties.runtimeVersion) << '\n';
+    if (darktidevr::core::simulated_runtime_name(properties.runtimeName)) {
+      tracked_input_source_ = darktidevr::core::InputSource::synthetic;
+    }
+    std::cout << "openxr.input_source="
+              << (tracked_input_source_ == darktidevr::core::InputSource::live
+                      ? "live"
+                      : "synthetic")
+              << '\n';
 
     XrSystemGetInfo system_info{XR_TYPE_SYSTEM_GET_INFO};
     system_info.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -570,6 +609,7 @@ class OpenXrProbe {
         views_.size(), {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW});
     std::uint32_t submitted_frames{};
     std::uint32_t not_rendered_frames{};
+    bool view_geometry_reported{};
     const auto xr_start = std::chrono::steady_clock::now();
     for (std::uint32_t frame = 0; frame < frame_count; ++frame) {
       const char* billboard_capture_label = nullptr;
@@ -611,6 +651,10 @@ class OpenXrProbe {
         submit_layer = located_count == located_views.size() &&
                        (view_state.viewStateFlags & valid_flags) == valid_flags &&
                        located_views_have_usable_fov();
+        if (submit_layer && !view_geometry_reported) {
+          view_geometry_reported = true;
+          report_view_geometry(located_views);
+        }
         if (submit_layer && synthetic_billboard_sweep) {
           const auto synthetic =
               darktidevr::harness::synthetic_head_path_sample(frame, {});
@@ -1333,6 +1377,9 @@ class OpenXrProbe {
     HANDLE menu_test_scroll_up_event{};
     HANDLE menu_test_scroll_down_event{};
     bool menu_test_primary_held{};
+    // Its press counters are cumulative, so one named test event makes the
+    // pointer synthetic for the rest of the session.
+    bool menu_test_used{};
     menu_input_injector =
         std::make_unique<darktidevr::harness::MenuInputInjector>(
             menu_input_title);
@@ -1753,8 +1800,6 @@ class OpenXrProbe {
     auto update_tracking = [&](XrTime display_time, bool render_allowed,
                                darktidevr::math::Pose& current_head,
                                bool& current_head_valid) {
-      bool head_recenter_requested = reference_space_recenter_pending_;
-      reference_space_recenter_pending_ = false;
       if (!synthetic_controller_path) {
         sync_controller_actions(display_time);
       }
@@ -1840,8 +1885,13 @@ class OpenXrProbe {
               located_views[0].pose.orientation.w};
           current_head_valid = true;
         }
+        if (submit_layer) {
+          report_reference_steps(current_head, display_time);
+        }
         if (submit_layer && head_pose_writer) {
-          if (head_recenter_requested) {
+          // A request made while no head pose could be located, or announced
+          // for a later time, stays pending rather than being lost.
+          if (head_recenter_.take(display_time, current_head_valid)) {
             head_recenter_pose =
                 darktidevr::core::horizon_locked_recenter_pose(current_head);
             synthetic_roomscale_origin = *head_recenter_pose;
@@ -1860,7 +1910,14 @@ class OpenXrProbe {
             // leaving a loading board at its old yaw.
             flat_fallback_anchor_state.reset();
             ++head_recenter_generation;
-            std::cout << "openxr.head_recenter=applied\n";
+            // This update's hands were located against the old reference. Left
+            // alone they would stand and aim off by the whole recentre until
+            // the next update, beside a head already in the new one.
+            if (!synthetic_controller_path) {
+              republish_recentered_controllers();
+            }
+            std::cout << "openxr.head_recenter=applied generation="
+                      << head_recenter_generation << '\n';
           }
           if (!head_recenter_pose) {
             head_recenter_pose =
@@ -1868,6 +1925,9 @@ class OpenXrProbe {
             synthetic_roomscale_origin = *head_recenter_pose;
             controller_recenter_pose_ = *head_recenter_pose;
             ++head_recenter_generation;
+            std::cout << "openxr.head_recenter=initial generation="
+                      << head_recenter_generation << " session_state="
+                      << static_cast<int>(session_state_) << '\n';
           }
           if (synthetic_roomscale_path) {
             if (!synthetic_roomscale_origin) {
@@ -1923,6 +1983,12 @@ class OpenXrProbe {
           darktidevr::core::SharedHeadPoseSample pose_sample{};
           pose_sample.sequence = ++head_pose_sequence;
           pose_sample.recenter_generation = head_recenter_generation;
+          pose_sample.source =
+              synthetic_head_sweep || synthetic_body_inspection ||
+                      synthetic_neck_pivot_path || synthetic_roomscale_path ||
+                      synthetic_crouch_path
+                  ? darktidevr::core::InputSource::synthetic
+                  : tracked_input_source_;
           pose_sample.pose = delta;
           pose_sample.body_follow_offset = body_follow_offset;
           pose_sample.render_vertical_fov_radians =
@@ -2238,9 +2304,7 @@ class OpenXrProbe {
               // runtime recentre: the next tracking update rebases on the
               // current head and advances the recenter generation.
               if (recenter_request_tracker.observe(newest)) {
-                reference_space_recenter_pending_ = true;
-                flat_reanchor_pending_ = true;
-                flat_reanchor_after_ = 0;
+                request_head_recenter(0);
                 std::cout << "openxr.head_recenter=game-request count="
                           << newest.recenter_request << '\n';
               }
@@ -4708,6 +4772,7 @@ class OpenXrProbe {
             hand.grip_tracking_flags = hand.body_grip_tracking_flags;
           }
         }
+        synthetic.state.source = darktidevr::core::InputSource::synthetic;
         if (!controller_writer_->publish(synthetic.state)) {
           throw std::runtime_error(
               "Shared controller state rejected synthetic sample");
@@ -4873,7 +4938,13 @@ class OpenXrProbe {
           const bool desktop_move =
               desktop_owns_pointer &&
               event.type == darktidevr::core::MenuPointerEventType::move;
-          if (enable_menu_input && !desktop_move &&
+          // Windows input goes to whatever the game is doing, past the lock
+          // the game keeps on synthetic input, so test controllers never
+          // reach it.
+          const bool synthetic_pointer =
+              synthetic_controller_path ||
+              tracked_input_source_ != darktidevr::core::InputSource::live;
+          if (enable_menu_input && !desktop_move && !synthetic_pointer &&
               menu_input_injector->dispatch(
                   event, menu_input_source_width,
                   menu_input_source_height)) {
@@ -4882,6 +4953,7 @@ class OpenXrProbe {
         }
       }
       if (enable_menu_test_controls) {
+        bool menu_test_scrolled{};
         if (WaitForSingleObject(menu_test_primary_down_event, 0) ==
             WAIT_OBJECT_0) {
           menu_test_primary_held = true;
@@ -4905,19 +4977,26 @@ class OpenXrProbe {
         if (WaitForSingleObject(menu_test_scroll_up_event, 0) ==
             WAIT_OBJECT_0) {
           shared_menu_scroll_steps = 1;
+          menu_test_scrolled = true;
           std::cout << "openxr.menu_test_event=scroll_up\n";
         }
         if (WaitForSingleObject(menu_test_scroll_down_event, 0) ==
             WAIT_OBJECT_0) {
           shared_menu_scroll_steps = -1;
+          menu_test_scrolled = true;
           std::cout << "openxr.menu_test_event=scroll_down\n";
         }
         shared_menu_primary_down =
             shared_menu_primary_down || menu_test_primary_held;
+        menu_test_used = menu_test_used || shared_menu_primary_down ||
+                         shared_menu_back_down || menu_test_scrolled;
       }
       {
         darktidevr::core::SharedMenuPointerState shared_pointer{};
         shared_pointer.sequence = ++menu_pointer_sequence;
+        shared_pointer.source = synthetic_controller_path || menu_test_used
+                                    ? darktidevr::core::InputSource::synthetic
+                                    : tracked_input_source_;
         shared_pointer.timestamp_ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 frame_start.time_since_epoch())
@@ -6226,6 +6305,7 @@ class OpenXrProbe {
     const auto sync_result = xrSyncActions(session_, &sync_info);
 
     darktidevr::core::SharedControllerState sample{};
+    sample.source = tracked_input_source_;
     sample.sequence = ++controller_sequence_;
     sample.timestamp_ns = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -6597,6 +6677,100 @@ class OpenXrProbe {
     environment_blend_mode_ = blend_modes.front();
   }
 
+  static darktidevr::core::SessionPhase session_phase(XrSessionState state) {
+    switch (state) {
+      case XR_SESSION_STATE_FOCUSED:
+        return darktidevr::core::SessionPhase::focused;
+      case XR_SESSION_STATE_SYNCHRONIZED:
+      case XR_SESSION_STATE_VISIBLE:
+        return darktidevr::core::SessionPhase::running;
+      default:
+        return darktidevr::core::SessionPhase::stopped;
+    }
+  }
+
+  void request_head_recenter(XrTime effective_time) {
+    head_recenter_.request(effective_time);
+    flat_reanchor_after_ = flat_reanchor_pending_
+                               ? std::max(flat_reanchor_after_, effective_time)
+                               : effective_time;
+    flat_reanchor_pending_ = true;
+  }
+
+  void republish_recentered_controllers() {
+    if (!controller_writer_ || !latest_controller_sample_) {
+      return;
+    }
+    auto sample = *latest_controller_sample_;
+    sample.sequence = ++controller_sequence_;
+    populate_body_local_controller_poses(sample);
+    if (!controller_writer_->publish(sample)) {
+      throw std::runtime_error("Shared controller state rejected recentred sample");
+    }
+    latest_controller_sample_ = sample;
+  }
+
+  // Evidence for a runtime that recentres without announcing it. It only
+  // reports: neither signal can be told from recovered tracking, a lighthouse
+  // correction or a moved floor, so neither may turn the view.
+  void report_reference_steps(const darktidevr::math::Pose& head,
+                              XrTime display_time) {
+    const auto report = [&](const char* space,
+                            const darktidevr::core::PoseStep& step,
+                            const darktidevr::math::Pose& now) {
+      constexpr std::uint32_t maximum_reports = 50;
+      if (reference_steps_reported_ >= maximum_reports) {
+        return;
+      }
+      ++reference_steps_reported_;
+      const auto forward = darktidevr::math::rotate(now.orientation,
+                                                    {0.0F, 0.0F, -1.0F});
+      constexpr float degrees = 180.0F / 3.14159265358979323846F;
+      std::cout << "openxr.reference_step space=" << space
+                << " yaw_deg=" << step.yaw_radians * degrees
+                << " moved_m=" << step.metres << " now_yaw_deg="
+                << std::atan2(-forward.x, -forward.z) * degrees
+                << " now=" << now.position.x << ',' << now.position.y << ','
+                << now.position.z << " action=none\n";
+    };
+    if (previous_head_) {
+      const auto step = darktidevr::core::pose_step(*previous_head_, head);
+      if (darktidevr::core::head_step_is_discontinuous(
+              step, display_time - previous_head_time_)) {
+        report("head_in_local", step, head);
+      }
+    }
+    previous_head_ = head;
+    previous_head_time_ = display_time;
+    if (stage_space_ == XR_NULL_HANDLE) {
+      return;
+    }
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    constexpr auto valid = XR_SPACE_LOCATION_POSITION_VALID_BIT |
+                           XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if (XR_FAILED(xrLocateSpace(local_space_, stage_space_, display_time,
+                                &location)) ||
+        (location.locationFlags & valid) != valid) {
+      return;
+    }
+    const darktidevr::math::Pose local_in_stage{
+        {location.pose.orientation.x, location.pose.orientation.y,
+         location.pose.orientation.z, location.pose.orientation.w},
+        {location.pose.position.x, location.pose.position.y,
+         location.pose.position.z}};
+    if (local_in_stage_) {
+      const auto step =
+          darktidevr::core::pose_step(*local_in_stage_, local_in_stage);
+      if (!darktidevr::core::reference_space_step(step)) {
+        return;
+      }
+      report("local_in_stage", step, local_in_stage);
+    } else {
+      report("local_in_stage_initial", {}, local_in_stage);
+    }
+    local_in_stage_ = local_in_stage;
+  }
+
   void poll_session_events() {
     XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
     while (xrPollEvent(instance_, &event) == XR_SUCCESS) {
@@ -6607,6 +6781,12 @@ class OpenXrProbe {
           session_state_ = changed->state;
           std::cout << "openxr.session_state="
                     << static_cast<int>(session_state_) << '\n';
+          if (focus_rebase_.observe(session_phase(session_state_))) {
+            // The headset has just been put on: whatever reference was taken
+            // while it lay unworn does not face where the user faces.
+            request_head_recenter(0);
+            std::cout << "openxr.head_recenter=focus-pending\n";
+          }
           if (session_state_ == XR_SESSION_STATE_STOPPING) {
             // The runtime stops a running session when the headset sleeps
             // (unworn); READY follows when it wakes. Loops that can wait for
@@ -6624,11 +6804,19 @@ class OpenXrProbe {
                  XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
         const auto* changed = reinterpret_cast<
             const XrEventDataReferenceSpaceChangePending*>(&event);
-        if (changed->session == session_ &&
-            changed->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
-          reference_space_recenter_pending_ = true;
-          flat_reanchor_pending_ = true;
-          flat_reanchor_after_ = changed->changeTime;
+        const bool local_change =
+            changed->session == session_ &&
+            changed->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL;
+        // Every one of them, used or not: two recentres on the Pimax runtime
+        // left no trace here, and a filtered event looks like a missing one.
+        std::cout << "openxr.reference_space_change type="
+                  << static_cast<int>(changed->referenceSpaceType)
+                  << " own_session=" << (changed->session == session_ ? 1 : 0)
+                  << " change_time=" << changed->changeTime
+                  << " pose_valid=" << (changed->poseValid == XR_TRUE ? 1 : 0)
+                  << " action=" << (local_change ? "recenter" : "none") << '\n';
+        if (local_change) {
+          request_head_recenter(changed->changeTime);
           std::cout << "openxr.head_recenter=runtime-pending\n";
         }
       } else if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
@@ -6711,15 +6899,24 @@ class OpenXrProbe {
   std::uint32_t haptic_failures_logged_{};
   std::array<XrSpace, 2> aim_spaces_{XR_NULL_HANDLE, XR_NULL_HANDLE};
   std::array<XrSpace, 2> grip_spaces_{XR_NULL_HANDLE, XR_NULL_HANDLE};
+  // What the runtime's own head and controllers are. Every synthetic path
+  // below declares its samples synthetic whatever this says.
+  darktidevr::core::InputSource tracked_input_source_{
+      darktidevr::core::InputSource::live};
   std::unique_ptr<darktidevr::core::SharedControllerStateWriter>
       controller_writer_;
   std::uint64_t controller_sequence_{};
   std::optional<darktidevr::core::SharedControllerState>
       latest_controller_sample_;
   std::optional<darktidevr::math::Pose> controller_recenter_pose_;
-  bool reference_space_recenter_pending_{};
-  // Set with every recenter (the runtime's reference-space change or the
-  // game's request): the spatial flat board is re-seated from the current
+  darktidevr::core::PendingHeadRecenter head_recenter_;
+  darktidevr::core::FocusRebaseTracker focus_rebase_;
+  std::optional<darktidevr::math::Pose> previous_head_;
+  XrTime previous_head_time_{};
+  std::optional<darktidevr::math::Pose> local_in_stage_;
+  std::uint32_t reference_steps_reported_{};
+  // Set with every recenter (the runtime's reference-space change, the headset
+  // being put on, or the game's request): the spatial flat board is re-seated from the current
   // head at the next frame instead of being left where local space moved.
   // Worn 16 September: thirteen runtime recenters in a session left the
   // loading and menu boards off to the side and turning against the head.
@@ -7201,7 +7398,19 @@ std::wstring redirect_viewer_log() {
   return path;
 }
 
+// The installed viewer sits beside the game's proxy d3d12.dll, which the
+// application-folder search would load in place of the system one. The proxy
+// exports too little for OpenXR API layers (D3D11On12CreateDevice), so
+// xrCreateSession fails. d3d12.dll is delay-loaded and taken from System32
+// here; later loads by base name then resolve to this module.
+HMODULE load_system_d3d12() {
+  return LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
 int wmain(int argc, wchar_t** argv) {
+  // First, before anything can touch D3D12 or OpenXR.
+  const auto d3d12 = load_system_d3d12();
+  const auto d3d12_error = d3d12 ? ERROR_SUCCESS : GetLastError();
   try {
     const auto viewer_log = redirect_viewer_log();
     if (!viewer_log.empty()) {
@@ -7515,6 +7724,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     pair_driven_shared = shared_eyes && pair_driven_shared;
 
+    if (!d3d12) {
+      throw std::runtime_error("Cannot load d3d12.dll from System32, error " +
+                               std::to_string(d3d12_error));
+    }
+    std::wstring d3d12_path(32768, L'\0');
+    d3d12_path.resize(GetModuleFileNameW(d3d12, d3d12_path.data(), 32768));
+    std::wcout << L"openxr.d3d12_module=" << d3d12_path << L'\n';
     darktidevr::xr::RuntimeD3D11Diagnostics runtime_diagnostics(
         runtime_d3d11_diagnostics,probe_shared_import_adapters);
     OpenXrProbe openxr(!no_openxr, suggest_simple_profile, eye_extent_override);

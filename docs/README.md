@@ -7,7 +7,7 @@ anything with a date in its name as history unless a current note links to it.
 
 ## Current entry points
 
-- [Current status and operation](CURRENT-STATUS.md)
+- [Architecture map](ARCHITECTURE.md): processes, frame, modules, where to make a change
 - [Working agreements](../AGENTS.md) and [project infrastructure](PROJECT-INFRASTRUCTURE.md)
 - [Maintenance implementation plan](maintenance-plan-2026-09-05.md)
 - **The current work is always the newest dated file of each kind**: the
@@ -40,7 +40,7 @@ anything with a date in its name as history unless a current note links to it.
 - Engine safety: [shadow atlas capture contract](SHADOW-ATLAS-CAPTURE-CONTRACT.md),
   [stereo shadow reuse contract](STEREO-SHADOW-REUSE-CONTRACT.md),
   [cluster list initialization contract](CLUSTER-LIST-INITIALIZATION-CONTRACT.md)
-- Input and gameplay: [stock melee input contract](STOCK-MELEE-INPUT-CONTRACT.md),
+- Input and gameplay: [synthetic input and its lock](SYNTHETIC-INPUT.md), [stock melee input contract](STOCK-MELEE-INPUT-CONTRACT.md),
   [tracked melee design](TRACKED-MELEE-DESIGN.md), [two-handing](VR-TWO-HANDING-ADS.md),
   [roomscale collider follow](ROOMSCALE-COLLIDER-FOLLOW.md),
   [Psykhanium online rules](PSYKHANIUM-ONLINE-RULES.md),
@@ -61,6 +61,8 @@ anything with a date in its name as history unless a current note links to it.
   generation, motion-smoothing AER fix guide, making 6DOF mods 3D
 
 ## Dated evidence
+
+- [Current status and operation](CURRENT-STATUS.md): history up to 10 September 2026
 
 Performance trials, audits and investigations are named by topic and often by
 date (`*-2026-09-NN.md`). Handovers live in [handoffs/](handoffs/), day plans

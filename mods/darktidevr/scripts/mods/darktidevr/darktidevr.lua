@@ -652,6 +652,12 @@ local presentation = {
 -- Native hooks initialize during this chunk, before gameplay hooks install.
 presentation.spectator_module = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_spectator_input")
+-- Every native read of head, controller or menu pointer input goes through it.
+presentation.synthetic_lock = mod:io_dofile(
+    "darktidevr/scripts/mods/darktidevr/darktidevr_synthetic_lock"
+).install(mod, presentation, function(allowed)
+    ui_native_capture.dtvr_permit_synthetic_input(allowed)
+end)
 
 -- Stingray 1.6 exposed a native SteamVR namespace when its VR subsystem was
 -- compiled in. Record presence only; do not call or mutate an undocumented
@@ -737,6 +743,7 @@ local function ensure_ui_native_hooks()
         int dtvr_lock_swapchain_client_extent(int enabled);
         int dtvr_set_render_projection(float vertical_fov_radians, float aspect_ratio);
         int dtvr_cluster_light_visibility_fix_active(void);
+        int dtvr_cluster_light_visibility_fix_covered(void);
         unsigned long long dtvr_cluster_light_visibility_fix_candidate_count(void);
         unsigned long long dtvr_cluster_light_visibility_fix_patch_count(void);
         unsigned long long dtvr_cluster_light_visibility_fix_reject_count(void);
@@ -883,6 +890,7 @@ local function ensure_ui_native_hooks()
         unsigned long long dtvr_billboard_observed_stride_count(
             unsigned int slot, unsigned int stride);
         unsigned long long dtvr_billboard_basis_patch_count(void);
+        int dtvr_permit_synthetic_input(int allowed);
         int dtvr_read_head_pose(float *values, unsigned long long *sequence);
         int dtvr_read_head_pose_v2(float *values,
             unsigned long long *sequence,
@@ -1130,7 +1138,8 @@ local function ensure_ui_native_hooks()
     controller_observation.gameplay_sequence =
         ffi.new("unsigned long long[1]")
     controller_observation.gameplay_movement = ffi.new("float[2]")
-    presentation.spectator_reader = presentation.spectator_module.native_reader(ffi,library)
+    presentation.spectator_reader = presentation.spectator_module.native_reader(ffi,library,
+        presentation.synthetic_lock.read)
     controller_observation.ik_input = ffi.new("float[17]")
     controller_observation.ik_output = ffi.new("float[14]")
     controller_observation.ik_flags = ffi.new("unsigned int[1]")
@@ -1899,36 +1908,12 @@ end
 
 function presentation.update_psykhanium(manager, t)
     local state = presentation.psykhanium
-    if (state.stage == "idle" or state.stage == "blocked" or
-            state.stage == "complete") and Mods and Mods.lua and Mods.lua.io and
-            t >= (state.flag_last_poll_t or -math.huge) + 0.25 then
-        state.flag_last_poll_t = t
-        local flag_path =
-            "./../mods/darktidevr/darktidevr_enter_psykhanium.flag"
-        local flag = Mods.lua.io.open(flag_path, "r")
-        if flag then
-            local request = flag:read("*all")
-            flag:close()
-            if string.find(request or "", "enter", 1, true) then
-                local consumed = Mods.lua.io.open(flag_path, "w")
-                if consumed then
-                    consumed:write("consumed\n")
-                    consumed:close()
-                end
-                state.stage = "wait_for_hub"
-                -- Steam/launcher/login startup can exceed five minutes during
-                -- unattended runs. Keep the one-shot armed until the hub is
-                -- genuinely ready; later stages retain their short deadlines.
-                state.deadline = t + 1200
-                state.last_error = nil
-                mod:info("DARKTIDEVR_PSYKHANIUM armed source=one_shot_flag")
-            end
-        end
-    end
     if state.stage == "idle" or state.stage == "complete" or
             state.stage == "blocked" then
         return
     end
+    -- darktidevr_unattended_entry.lua sets the stage outside this clock.
+    state.deadline = state.deadline or t + state.seconds
     if t > state.deadline then
         state.stage = "blocked"
         state.last_error = "timeout"
@@ -1936,6 +1921,13 @@ function presentation.update_psykhanium(manager, t)
         return
     end
 
+    -- The direct route waits at character select; a rejoined session can still
+    -- end in the hub.
+    if state.stage == "wait_main_menu" then
+        if presentation.current_game_mode_name() ~= "hub" then return end
+        presentation.unattended_entry.fall_back("hub_reached")
+        state.deadline = t + state.seconds
+    end
     if state.stage == "wait_for_hub" then
         if presentation.current_game_mode_name() ~= "hub" then return end
         local auth_ok, authenticated = pcall(function()
@@ -2032,11 +2024,13 @@ function presentation.update_psykhanium(manager, t)
             return mission and mission:mission_name()
         end)
         if game_mode == "shooting_range" and mission_ok and
-                mission_name == "tg_shooting_range" then
+                mission_name == "tg_shooting_range" and
+                presentation.gameplay_context.local_authority(Managers.state.game_session) then
             state.stage = "complete"
             state.last_error = nil
             mod:info(
-                "DARKTIDEVR_PSYKHANIUM result=pass game_mode=%s mission=%s",
+                "DARKTIDEVR_PSYKHANIUM result=pass %sgame_mode=%s mission=%s",
+                state.route == "direct" and "route=direct " or "",
                 tostring(game_mode), tostring(mission_name))
         end
     end
@@ -2493,6 +2487,13 @@ function presentation.apply_menu_pointer_probe(pointer)
     if probe.stage ~= "press" and probe.stage ~= "armed" then
         return pointer
     end
+    -- A click at any coordinate is test input like any other.
+    if not presentation.synthetic_lock.allowed() then
+        if probe.stage == "armed" then presentation.consume_menu_primary(pointer) end
+        probe.stage = "idle"
+        probe.action = nil
+        return pointer
+    end
     local x, y, width, height = string.match(
         probe.action or "", "^pointer_(%d+)_(%d+)_(%d+)_(%d+)$")
     x = tonumber(x)
@@ -2549,21 +2550,28 @@ function presentation.read_menu_pointer()
     end
     local read_result = nil
     if pointer.read_state_v3 then
-        read_result = pointer.read_state(pointer.values, 13, pointer.sequence,
+        read_result = presentation.synthetic_lock.read(pointer.read_state, pointer.values, 13, pointer.sequence,
             pointer.timestamp_ns, pointer.transport_generation_value)
     elseif pointer.read_state_v2 then
-        read_result = pointer.read_state(
+        read_result = presentation.synthetic_lock.read(
+            pointer.read_state,
             pointer.values,
             pointer.sequence,
             pointer.timestamp_ns,
             pointer.transport_generation_value)
     else
-        read_result = pointer.read_state(
+        read_result = presentation.synthetic_lock.read(
+            pointer.read_state,
             pointer.values,
             pointer.sequence,
             pointer.timestamp_ns)
     end
     if read_result ~= 0 then
+        -- Clicks counted while the pointer was locked out must not arrive as
+        -- one when it is admitted again.
+        if read_result == presentation.synthetic_lock.BLOCKED then
+            pointer.rebaseline = true
+        end
         return presentation.apply_menu_pointer_probe(pointer)
     end
     local sequence = tonumber(pointer.sequence[0])
@@ -2576,8 +2584,9 @@ function presentation.read_menu_pointer()
         age_ns = tonumber(ui_native_capture.dtvr_qpc_ticks()) *
             1000000000 / qpc_frequency - timestamp_ns
     end
-    local generation_changed =
+    local generation_changed = pointer.rebaseline == true or
         transport_generation ~= pointer.transport_generation
+    pointer.rebaseline = nil
     local is_new = generation_changed or sequence ~= pointer.last_sequence
     pointer.x = tonumber(pointer.values[1])
     pointer.y = tonumber(pointer.values[2])
@@ -2790,11 +2799,11 @@ end
 
 function presentation.read_head_pose()
     if presentation.read_head_pose_v2 then
-        return presentation.read_head_pose_v2(
+        return presentation.synthetic_lock.read_state(presentation.read_head_pose_v2,
             head_pose_values, head_pose_sequence,
             presentation.head_pose_transport_generation)
     end
-    return ui_native_capture.dtvr_read_head_pose(
+    return presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_head_pose,
         head_pose_values, head_pose_sequence)
 end
 
@@ -2993,6 +3002,15 @@ local function apply_head_tracking(clean_position, clean_rotation)
         if presentation.keyboard_mouse_enabled() and not presentation.hub_third_person_active() then
             controller_observation.keyboard_mouse_recenter_pending = true
         end
+        -- Controllers: the head's yaw is about to be measured from a new
+        -- reference. The yaw it had in the old one turns the room anchor by
+        -- the difference below, so the character, the view and both hands keep
+        -- the heading they had. Only with a sample from this same scene.
+        if not presentation.keyboard_mouse_enabled() and not presentation.hub_third_person_active() and
+                controller_observation.physical_head_yaw_in_scene then
+            controller_observation.controller_recenter_from_yaw =
+                controller_observation.physical_head_yaw
+        end
         controller_observation.body_ik_neck_unit = nil
         controller_observation.body_ik_neck_generation = nil
         controller_observation.body_ik_neck_baseline_raw = nil
@@ -3016,7 +3034,8 @@ local function apply_head_tracking(clean_position, clean_rotation)
     local controller_result = 2
     if controller_observation.values then
         if controller_observation.read_state_v2 then
-            controller_result = controller_observation.read_state_v2(
+            controller_result = presentation.synthetic_lock.read_state(
+                controller_observation.read_state_v2,
                 controller_observation.values,
                 controller_observation.tracking_flags,
                 controller_observation.buttons,
@@ -3024,7 +3043,8 @@ local function apply_head_tracking(clean_position, clean_rotation)
                 controller_observation.timestamp_ns,
                 controller_observation.transport_generation)
         else
-            controller_result = ui_native_capture.dtvr_read_controller_state(
+            controller_result = presentation.synthetic_lock.read_state(
+                ui_native_capture.dtvr_read_controller_state,
                 controller_observation.values,
                 controller_observation.tracking_flags,
                 controller_observation.buttons,
@@ -3221,8 +3241,10 @@ local function apply_head_tracking(clean_position, clean_rotation)
                 controller_observation.right_stick_y)
         end
     end
+    -- Runs for every rendered camera, also before sign-in (see
+    -- darktidevr_skull_throw.lua, local_player_unit).
     local local_player = Managers and Managers.player and
-        Managers.player:local_player(1)
+        Managers.player:local_player_safe(1)
     local character_scale, scale_source, target_eye_height,
         source_eye_height =
             presentation.calibrated_character_scale(local_player)
@@ -3238,6 +3260,25 @@ local function apply_head_tracking(clean_position, clean_rotation)
     )
     controller_observation.physical_head_yaw =
         Quaternion.yaw(head_rotation)
+    controller_observation.physical_head_yaw_in_scene = active_base_rotation ~= nil
+    if controller_observation.controller_recenter_from_yaw and active_base_rotation then
+        local turn = presentation.view_recenter_module.anchor_turn(
+            controller_observation.controller_recenter_from_yaw,
+            controller_observation.physical_head_yaw)
+        local rotation = Quaternion.axis_angle(Vector3.up(), turn)
+        active_base_rotation:store(Quaternion.multiply(rotation, active_base_rotation:unbox()))
+        -- A cinematic keeps the game camera's yaw; it picks the anchor up when
+        -- it ends. Otherwise this frame's view and hands use it already.
+        if not presentation.cinematic_stereo_active() then
+            clean_rotation = Quaternion.multiply(rotation, clean_rotation)
+            controller_observation.body_anchor_qx, controller_observation.body_anchor_qy,
+                controller_observation.body_anchor_qz, controller_observation.body_anchor_qw =
+                    Quaternion.to_elements(clean_rotation)
+        end
+        mod:info("DARKTIDEVR_VIEW recenter anchor_turn=%.4f generation=%d", turn,
+            controller_observation.head_recenter_generation)
+    end
+    controller_observation.controller_recenter_from_yaw = nil
     if controller_observation.keyboard_mouse_recenter_pending and active_base_rotation and
             presentation.hub_third_person_active() then
         -- The fallback request (an older viewer) in the third-person hub faces
@@ -3334,6 +3375,12 @@ end
 -- UIWorldSpawner.create_viewport is too late for shader/root localization.
 presentation.native_startup = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_native_startup")
+presentation.unattended_entry = mod:io_dofile(
+    "darktidevr/scripts/mods/darktidevr/darktidevr_unattended_entry").install(mod, presentation,
+    presentation.startup_request)
+-- The main menu starts the region pings, so the shorter round loop goes in now.
+mod:io_dofile("darktidevr/scripts/mods/darktidevr/darktidevr_region_ping").install(mod,
+    presentation.unattended_entry.unattended)
 -- Per-frame cost of the mod's own Lua by section, opt-in (frame profile flag).
 presentation.frame_profile = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_frame_profile").install(mod,
@@ -4183,6 +4230,7 @@ local function setup(manager)
     active_base_rotation = QuaternionBox(
         Quaternion.axis_angle(Vector3.up(), base_yaw)
     )
+    controller_observation.physical_head_yaw_in_scene = false
     -- CameraManager is also present on the title screen. Only gameplay owns
     -- this generic stereo path; character select is signalled separately by
     -- setup_ui_stereo, and title/loading remain on the spatial flat panel.
@@ -4237,7 +4285,15 @@ local function apply_runtime_recentered_projection(primary, right)
         head_render_frusta[2], target_aspect_ratio
     )
     local visibility_scale = 1
-    if presentation.cluster_light_visibility_fix_active then
+    -- Only while the native side corrects every eye it renders: a widened
+    -- frame it misses shows hard-edged light tiles.
+    local widen = presentation.cluster_light_visibility_fix_active and
+        tonumber(ui_native_capture.dtvr_cluster_light_visibility_fix_covered()) == 1
+    if widen ~= presentation.cluster_light_widened then
+        presentation.cluster_light_widened = widen
+        mod:info("DARKTIDEVR_STEREO cluster_light_widening=%s", tostring(widen))
+    end
+    if widen then
         visibility_scale = presentation.projection_math.binocular_visibility_scale(left, right_eye)
     elseif presentation.eye_transform_probe_mode == "visibility_padding" then
         visibility_scale = 1.2
@@ -6121,6 +6177,19 @@ function presentation.inject_primary_action(self, main_t, input)
             end
         end
     end
+    local primary_stage = controller_observation.primary_action_stage
+    if not controller_observation.primary_action_armed and
+            primary_stage ~= "press" and primary_stage ~= "held" and
+            primary_stage ~= "release" then return end
+    if not presentation.synthetic_lock.allowed() then
+        -- An armed request waits for a range. A shot under way ends here, with
+        -- no release edge: stock reads the missing hold as a cancelled one.
+        if not controller_observation.primary_action_armed then
+            controller_observation.primary_action_stage = "cancelled"
+            controller_observation.primary_action_injected = false
+        end
+        return
+    end
     if controller_observation.primary_action_stage == "held" then
         local actions = self._ephemeral_actions
         local cache = self._ephemeral_action_cache
@@ -6140,11 +6209,6 @@ function presentation.inject_primary_action(self, main_t, input)
     end
     if not controller_observation.primary_action_armed or
             controller_observation.primary_action_injected then
-        return
-    end
-    local game_mode_name = active_game_mode_name()
-    if game_mode_name ~= "shooting_range" and
-            game_mode_name ~= "training_grounds" then
         return
     end
     if not controller_observation.authoring_enabled or
@@ -6218,6 +6282,9 @@ presentation.keyboard_mouse = mod:io_dofile(
 function presentation.keyboard_mouse_enabled()
     return presentation.keyboard_mouse.enabled()
 end
+presentation.recenter_requests = 0
+presentation.view_recenter_module = mod:io_dofile(
+    "darktidevr/scripts/mods/darktidevr/darktidevr_view_recenter")
 -- Controllers are ignored only when keyboard and mouse mode disables them;
 -- otherwise both inputs add together, conflicts included.
 function presentation.controllers_disabled()
@@ -6466,7 +6533,7 @@ end
 function presentation.publish_input_preferences()
     local keyboard_mouse = presentation.keyboard_mouse_enabled()
     local controllers_disabled = presentation.controllers_disabled()
-    local requests = presentation.keyboard_mouse.recenter_requests
+    local requests = presentation.recenter_requests
     if presentation.input_preferences_keyboard_mouse == keyboard_mouse and
             presentation.input_preferences_controllers_disabled == controllers_disabled and
             presentation.input_preferences_requests == requests then return true end
@@ -6489,16 +6556,66 @@ presentation.keyboard_mouse.on_mode_changed = function(enabled, controllers_disa
         controllers_disabled and "disabled" or "enabled")
     presentation.publish_input_preferences()
 end
--- Recentre view keybind: the viewer recentres the headset (position and
--- facing), and the new recenter generation turns the view onto the aim. An
--- older viewer without the request turns the view onto the aim directly.
-mod.recenter_vr_view = function()
-    if not presentation.keyboard_mouse_enabled() then return end
-    presentation.keyboard_mouse.recenter_requests = presentation.keyboard_mouse.recenter_requests + 1
-    if not presentation.publish_input_preferences() then
+-- Recentre view: the viewer recentres the headset (position and facing) and
+-- raises the recenter generation. In keyboard and mouse play that turns the
+-- view onto the aim; with controllers the character keeps its heading and only
+-- the reference moves. True when the viewer was asked. An older capture library
+-- cannot ask: keyboard and mouse then turns the view onto the aim directly.
+function presentation.request_view_recenter(source)
+    presentation.recenter_requests = presentation.recenter_requests + 1
+    local published = presentation.publish_input_preferences()
+    if not published and presentation.keyboard_mouse_enabled() then
         controller_observation.keyboard_mouse_recenter_pending = true
     end
-    mod:info("DARKTIDEVR_KBM recenter_requested count=%d", presentation.keyboard_mouse.recenter_requests)
+    mod:info("DARKTIDEVR_VIEW recenter_requested source=%s count=%d published=%s", tostring(source),
+        presentation.recenter_requests, tostring(published))
+    return published
+end
+-- The Recentre view key, in every input mode. The mod framework fires keys
+-- while the player types in chat; a controller player never had this key, so
+-- there a letter in a message must not move the view.
+mod.recenter_vr_view = function()
+    local ui = Managers and Managers.ui
+    if not presentation.keyboard_mouse_enabled() and ui and ui.chat_using_input and
+            ui:chat_using_input() then return end
+    presentation.request_view_recenter("key")
+end
+-- The controllers' clicks and sticks for the recentre gesture, read here
+-- because gameplay refreshes its own copy only while stereo runs, not on flat
+-- screens. Own buffers, so a read between two camera updates cannot replace
+-- the sample those are working from.
+function presentation.read_recenter_controls()
+    if not ui_native_capture or presentation.keyboard_mouse_enabled() then return nil end
+    local buffers = presentation.recenter_buffers
+    if not buffers then
+        local ffi = Mods and Mods.lua and Mods.lua.ffi
+        if not ffi then return nil end
+        buffers = {values = ffi.new("float[36]"), flags = ffi.new("unsigned int[4]"),
+            buttons = ffi.new("unsigned int[2]"), sequence = ffi.new("unsigned long long[1]"),
+            timestamp_ns = ffi.new("unsigned long long[1]")}
+        presentation.recenter_buffers = buffers
+    end
+    if presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_controller_state,
+            buffers.values, buffers.flags, buffers.buttons,
+            buffers.sequence, buffers.timestamp_ns) ~= 0 then return nil end
+    local frequency = tonumber(ui_native_capture.dtvr_qpc_frequency())
+    if not (frequency > 0) or tonumber(ui_native_capture.dtvr_qpc_ticks()) * 1000000000 / frequency -
+            tonumber(buffers.timestamp_ns[0]) > 250000000 then return nil end
+    local values, buttons = buffers.values, buffers.buttons
+    -- Bit 2 of a hand's buttons is its stick click (shared_controller_state.h).
+    return {left = bit.band(tonumber(buttons[0]), 4) ~= 0, right = bit.band(tonumber(buttons[1]), 4) ~= 0,
+        left_x = tonumber(values[16]), left_y = tonumber(values[17]),
+        right_x = tonumber(values[34]), right_y = tonumber(values[35])}
+end
+presentation.view_recenter = presentation.view_recenter_module.install(
+    presentation.read_recenter_controls, presentation.request_view_recenter, function()
+        if presentation.haptics then pcall(presentation.haptics.pulse, "both", "recenter") end
+    end)
+-- The gameplay channels without the two stick clicks while they are the gesture.
+function presentation.gameplay_buttons()
+    local held = tonumber(controller_observation.gameplay_held[0])
+    if presentation.keyboard_mouse_enabled() then return held end
+    return presentation.view_recenter.filter(held, controller_observation)
 end
 
 function presentation.apply_controller_turning(main_t,exclusive_stick)
@@ -6739,7 +6856,9 @@ end
 presentation.ads_test_poll = 0
 function presentation.ads_test_flag()
     presentation.ads_test_poll = (presentation.ads_test_poll or 0) - 1
-    if presentation.ads_test_poll > 0 then return presentation.ads_test_enabled == true end
+    if presentation.ads_test_poll > 0 then
+        return presentation.ads_test_enabled == true and presentation.synthetic_lock.allowed()
+    end
     presentation.ads_test_poll = 300
     local io_api = Mods and Mods.lua and Mods.lua.io
     local file = io_api and io_api.open("./../mods/darktidevr/darktidevr_ads_test.flag", "r")
@@ -6747,7 +6866,7 @@ function presentation.ads_test_flag()
     local value = file:read(32) or ""
     file:close()
     presentation.ads_test_enabled = value:match("^%s*enabled%s*$") ~= nil
-    return presentation.ads_test_enabled
+    return presentation.ads_test_enabled and presentation.synthetic_lock.allowed()
 end
 
 function presentation.track_aim_down_sights()
@@ -6802,6 +6921,19 @@ function presentation.device_wield_precedence(pressed, player_unit)
     return ok and result or pressed
 end
 
+-- The camera update keeps the last controller sample between two frames. When
+-- the lock closes, its aim, sticks and triggers must not outlive it.
+function presentation.drop_controller_sample()
+    for _, name in ipairs({"right_aim_usable", "left_aim_usable", "right_grip_usable",
+            "left_grip_usable", "right_grip_tracking_live", "left_grip_tracking_live"}) do
+        controller_observation[name] = false
+    end
+    for _, name in ipairs({"right_trigger", "left_trigger", "right_stick_x", "right_stick_y",
+            "left_stick_x", "left_stick_y"}) do
+        controller_observation[name] = 0
+    end
+end
+
 function presentation.inject_gameplay_input(self, main_t, input)
     if not presentation.gameplay_context.local_input_handler(
             self, Managers and Managers.player) then return end
@@ -6846,7 +6978,8 @@ function presentation.inject_gameplay_input(self, main_t, input)
         presentation.is_first_person_body_mode(game_mode_name) and
         presentation.mode == 1 and not ui_inputs_in_use and
         presentation.gameplay_context.input_service_enabled(input)
-    local result = ui_native_capture.dtvr_read_gameplay_input(
+    local result = presentation.synthetic_lock.read(
+        ui_native_capture.dtvr_read_gameplay_input,
         active and 1 or 0,
         controller_observation.gameplay_pressed,
         controller_observation.gameplay_held,
@@ -6854,6 +6987,9 @@ function presentation.inject_gameplay_input(self, main_t, input)
         controller_observation.gameplay_sequence,
         controller_observation.gameplay_movement)
     controller_observation.gameplay_input_active = active and result == 0
+    if result == presentation.synthetic_lock.BLOCKED then
+        presentation.drop_controller_sample()
+    end
     if presentation.attachment_scan and presentation.attachment_scan.mask_gameplay_input then
         presentation.attachment_scan.mask_gameplay_input(controller_observation)
     end
@@ -6876,9 +7012,10 @@ function presentation.inject_gameplay_input(self, main_t, input)
         profile.section("input.tag_gesture", presentation.tag_gesture.apply, player_unit,
             controller_observation.gameplay_input_active and game_mode_name~="hub", main_t)
     end
+    local gameplay_buttons=presentation.gameplay_buttons()
     local exclusive_stick=profile.section("input.communication",presentation.communication_input.sample,self,player_unit,input,
         controller_observation.gameplay_input_active,
-        tonumber(controller_observation.gameplay_held[0]),game_mode_name,active_world)
+        gameplay_buttons,game_mode_name,active_world)
     -- The radial owns the stick while it is open, as the comms wheel does.
     if presentation.item_radial and presentation.item_radial.open() then exclusive_stick=true end
     presentation.apply_controller_turning(main_t,exclusive_stick)
@@ -6906,7 +7043,7 @@ function presentation.inject_gameplay_input(self, main_t, input)
     if type(support_request)=='table' then support_request.now=main_t end
     local pressed, held, released = profile.section("input.bindings",presentation.controller_bindings.sample,
         controller_observation.gameplay_input_active,
-        tonumber(controller_observation.gameplay_held[0]),
+        gameplay_buttons,
         controller_observation.right_stick_x,controller_observation.right_stick_y,
         controller_observation.right_aim_usable,
         controller_observation.last_transport_generation, game_mode_name,support_request,exclusive_stick)
@@ -7013,7 +7150,10 @@ mod:hook_safe(
                     self, Managers and Managers.player) ~= presentation.gameplay_input_owner[2] then return end
         -- Stock selects its service again for each fixed frame. Ownership can
         -- change after pre_update; cancel before merging history or authoring aim.
-        if not presentation.gameplay_context.input_service_enabled(input) then
+        -- Synthetic input also ends here if the range or its authority is gone.
+        local revoked = presentation.synthetic_lock.revoked()
+        if revoked then presentation.drop_controller_sample() end
+        if revoked or not presentation.gameplay_context.input_service_enabled(input) then
             controller_observation.gameplay_input_active = false
             controller_observation.gameplay_stick_active = false
             controller_observation.primary_action_injected = false
@@ -15620,6 +15760,7 @@ mod:command(
     "Enter the single-player Psykhanium through the normal training-ground UI",
     function()
         presentation.psykhanium.stage = "open_training_view"
+        presentation.psykhanium.route = "hub"
         presentation.psykhanium.deadline = math.huge
         presentation.psykhanium.last_error = nil
         mod:echo("DARKTIDEVR_PSYKHANIUM armed")
@@ -15654,12 +15795,13 @@ mod:io_dofile(
             presentation.read_head_pose() ~= 0 then
         return nil
     end
-    controller_observation.head_recenter_generation = math.floor(
-        tonumber(head_pose_values[23]) + 0.5)
+    -- The generation stays in the sample. Stored as the one gameplay last saw,
+    -- it hid a recentre made during calibration from the camera update, which
+    -- then never turned the room anchor for it.
     return head_pose_values
 end, function()
     if not ui_native_capture or not controller_observation.values or
-            ui_native_capture.dtvr_read_controller_state(
+            presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_controller_state,
                 controller_observation.values,
                 controller_observation.tracking_flags,
                 controller_observation.buttons,
@@ -15696,7 +15838,7 @@ end, function()
     controller_observation.right_trigger =
         tonumber(controller_observation.values[32])
     return true
-end)
+end, function() return presentation.request_view_recenter("calibration") end)
 
 presentation.projection_math = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_projection_math"
@@ -15714,8 +15856,9 @@ presentation.melee_preview = mod:io_dofile(
     "darktidevr/scripts/mods/darktidevr/darktidevr_melee_preview_display"
 ).install(mod, presentation, controller_observation)
 
-mod.update = function()
+mod.update = function(dt)
     presentation.melee_preview.update()
+    presentation.view_recenter.update(dt)
     if presentation.viewer then
         presentation.viewer.update()
     end
@@ -15883,7 +16026,7 @@ do
     local function read_triggers()
         if not ui_native_capture or not controller_observation.values or
                 not ui_native_capture.dtvr_read_controller_state or
-                ui_native_capture.dtvr_read_controller_state(
+                presentation.synthetic_lock.read_state(ui_native_capture.dtvr_read_controller_state,
                     controller_observation.values,
                     controller_observation.tracking_flags,
                     controller_observation.buttons,
@@ -16079,7 +16222,7 @@ mod:hook_require("scripts/ui/views/scanner_display_view/scanner_display_view", f
     mod:hook_safe(class, "_unlink_material", function(self)
         for unit in pairs(self._darktidevr_linked_3p or {}) do
             local material = display_material(unit)
-            if material then pcall(Material.set_texture, material, "source", nil) end
+            if material then pcall(Material.set_resource, material, "source", nil) end
         end
         self._darktidevr_linked_3p = nil
     end)

@@ -77,3 +77,46 @@ Ignored evidence under `artifacts/unattended`: `engine-shader-groups-20260910`,
 `decoded-engine-shaders-20260910/manifest.json`,
 `engine-shader-library-names-20260910.json`, and
 `engine-shader-disassembly-20260910`. This is offline development only.
+
+## Clustered-light raster pair in 1.14 (27 December)
+
+The clustered-light visibility fix matches shaders by hash, so a recompiled
+shader turns it off silently: the log keeps `draws=0`, while Lua still widens
+the frustum. The 1.14 library (bundle `209fb8c3c0a8c3a4`, group
+`a97274a79c7b258b`, 841 unique containers in the bundle) shows:
+
+| Role | Hash (the mod's 64-bit FNV) | 1.14 |
+| --- | --- | --- |
+| Grid CS | `356241c9944b66e7` | unchanged |
+| List writer CS | `68d5ef81edcce164` | unchanged |
+| Raster VS | `5c6cd369626f261a` | unchanged |
+| Raster PS | `be559cb63c32aa02` | gone; now `85789bcdb5887d7d` |
+
+The new pixel shader is stored directly after that vertex shader and is the only
+other program that reads the 84-byte `c0`. Reflection puts `cluster_cb` at `b0`
+and `c0` at `b1`, with `aspect` at 68 and `fov` at 72, and the code builds its
+ray from `tan(fov / 2)`. The containers carry no root signature, so the fix finds
+both `c0` root parameters by register in the live one and patches nothing if
+either is missing (`root_missing` counts it).
+
+After a future update, set `darktidevr_cluster_trace.flag`: every pixel shader
+paired with the raster vertex shader is written to
+`%TEMP%\darktidevr-cluster-shaders` and logged as `CLUSTER_RASTER_PSO`, with
+`known=0` for one the fix does not recognise.
+
+### Live result, 28 December: the hooks lose the command lists
+
+The pair and its root layout were confirmed in the hub (roots 0 and 2), but only
+10 draws were ever corrected: each command list was seen for its first recording
+and never again. The game ships Agility SDK 1.619.6. With that `D3D12Core.dll`,
+an offline probe shows a list's vtable is replaced at its first `Reset`: slots
+12-14, 20-25 and 29-45 (draws, dispatch, viewports, `SetPipelineState`, root
+arguments) then point into `nvwgf2umx.dll`. The system `D3D12Core` 26100.10068
+does not do this. `install_hooks` takes its addresses from a list that was never
+reset, so every hook on those slots is bypassed, not only this fix.
+
+Lua now widens only while `dtvr_cluster_light_visibility_fix_covered` reports a
+corrected pass for each eye requested. On 1.14 that stays false and the log shows
+`cluster_light_widening=false`. The cost is the defect the fix was for: a light
+whose volume lies outside one eye's cone but inside the other's can be missing
+in one eye.

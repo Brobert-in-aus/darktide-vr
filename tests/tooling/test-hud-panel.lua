@@ -73,12 +73,16 @@ assert(owner._elements_array == elements and owner._ui_renderer == renderer)
 -- Explicit disable/unload uses this same public entry point. A shared queue GUI
 -- belongs to the queue renderer, so destroy the resource renderer before it.
 local destroyed = {}
-renderer_api.destroy = function(resource)
+-- As 1.14: GUIs go only when asked for, and the target is handed back.
+renderer_api.destroy = function(resource, _, destroy_gui)
     assert(not destroyed[resource], "duplicate renderer destruction")
     destroyed[resource] = true
+    assert((resource == state.queue_renderer) == (destroy_gui == true),
+        "the shared GUI goes with its queue renderer, once")
     if resource == state.queue_renderer then
         assert(destroyed[state.resource_renderer], "queue destroyed before target")
     end
+    return resource.render_target
 end
 Renderer.destroy_resource = function(resource)
     assert(not destroyed[resource], "duplicate target destruction")
@@ -86,10 +90,12 @@ Renderer.destroy_resource = function(resource)
 end
 local target_renderer, queue_renderer, display = state.resource_renderer,
     state.queue_renderer, state.display_target
+local capture_target = target_renderer.render_target
 panel.set_enabled(false)
 panel.set_enabled(false)
 assert(not panel.enabled() and destroyed[target_renderer] and
     destroyed[queue_renderer] and destroyed[display])
+assert(destroyed[capture_target], "the capture target 1.14 hands back was not released")
 assert(state.resource_renderer == nil and state.display_target == nil)
 -- Failure after all target objects exist must release them and draw the stock
 -- HUD. It must not leave a half-bound panel eligible for the next frame.

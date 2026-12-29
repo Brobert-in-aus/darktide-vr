@@ -52,6 +52,14 @@ if(BUILD_TESTING)
   add_test(NAME native_startup_flags COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-native-startup.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_native_startup.lua")
+  add_test(NAME unattended_entry COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-unattended-entry.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_unattended_entry.lua")
+  set_tests_properties(unattended_entry PROPERTIES PASS_REGULAR_EXPRESSION "unattended_entry=pass")
+  add_test(NAME region_ping COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-region-ping.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_region_ping.lua")
+  set_tests_properties(region_ping PROPERTIES PASS_REGULAR_EXPRESSION "region_ping=pass")
   add_test(NAME luajit_compiler_contract COMMAND "${LUAJIT_VALIDATOR}"
     "${PROJECT_SOURCE_DIR}/tools/lua/test-compiler.lua")
   add_test(NAME luajit_source_path COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
@@ -70,6 +78,13 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/test-interaction-profiles.py")
   set_tests_properties(interaction_profiles PROPERTIES
     PASS_REGULAR_EXPRESSION "interaction_profiles=pass")
+  add_test(NAME game_surface_reader COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-game-surface.py"
+    "${PROJECT_SOURCE_DIR}/tools/lua/check-game-surface.py")
+  # Skipped unless DARKTIDE_GAME_SOURCE names a decompiled game source tree.
+  add_test(NAME game_surface COMMAND "${Python3_EXECUTABLE}" -B
+    "${PROJECT_SOURCE_DIR}/tools/lua/check-game-surface.py")
+  set_tests_properties(game_surface PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME particle_submission_reader COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test-particle-submissions.py")
   add_test(NAME stereo_camera_coherence COMMAND "${Python3_EXECUTABLE}" -B
@@ -93,6 +108,8 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME generated_health_analysis COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test-generated-health.py")
+  add_test(NAME session_performance_summary COMMAND "${Python3_EXECUTABLE}" -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-summarize-session.py")
   add_test(NAME xr_frame_stage_analysis COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/test-xr-frame-stages.py")
   add_test(NAME vdxr_trace_analysis COMMAND "${Python3_EXECUTABLE}" -B
@@ -139,6 +156,13 @@ if(BUILD_TESTING)
   add_test(NAME gameplay_heading COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-gameplay-heading.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr.lua")
+  add_test(NAME view_recenter COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-view-recenter.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_view_recenter.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr.lua")
+  add_test(NAME calibration_view COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-calibration-view.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr")
   add_test(NAME psykh_entry COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-psykhanium-entry.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr.lua"
@@ -175,9 +199,15 @@ if(BUILD_TESTING)
   add_test(NAME ranged_aim COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-aim.lua"
       "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_controller_aim.lua")
+  add_test(NAME ranged_aim_1_13 COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-aim.lua"
+      "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_controller_aim.lua" 1.13)
   add_test(NAME gameplay_context COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-gameplay-context.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_gameplay_context.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr.lua")
+  add_test(NAME synthetic_lock COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-synthetic-lock.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr.lua")
   add_test(NAME spectator_input COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-spectator-input.lua"
@@ -325,6 +355,9 @@ if(BUILD_TESTING)
   add_test(NAME ranged_evidence COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-evidence.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_ranged_evidence.lua")
+  add_test(NAME ranged_evidence_1_13 COMMAND "${LUAJIT_VALIDATOR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-ranged-evidence.lua"
+    "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_ranged_evidence.lua" 1.13)
   add_test(NAME weapon_stabilization COMMAND "${LUAJIT_VALIDATOR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/test-weapon-stabilization.lua"
     "${PROJECT_SOURCE_DIR}/mods/darktidevr/scripts/mods/darktidevr/darktidevr_weapon_stabilization.lua")
@@ -543,6 +576,9 @@ endif()
 add_test(NAME startup_advance
   COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
     "${CMAKE_CURRENT_SOURCE_DIR}/test-startup-advance.ps1")
+add_test(NAME unattended_session
+  COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
+    "${CMAKE_CURRENT_SOURCE_DIR}/test-unattended-session.ps1")
 
 add_library(darktidevr-ui-pixel-hash SHARED "${PROJECT_SOURCE_DIR}/tools/stereo/ui_pixel_hash.cpp")
 target_compile_options(darktidevr-ui-pixel-hash PRIVATE /W4 /WX /permissive-)

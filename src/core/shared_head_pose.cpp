@@ -16,6 +16,7 @@ struct SharedLayout {
   volatile LONG64 sequence{};
   volatile LONG64 published_tick_ms{};
   volatile LONG recenter_generation{};
+  volatile LONG source{};
   float position_x{};
   float position_y{};
   float position_z{};
@@ -72,6 +73,7 @@ bool valid(const SharedHeadPoseSample& sample) {
   };
   return sample.sequence != 0 &&
          sample.recenter_generation != 0 &&
+         valid_input_source(sample.source) &&
          sample.sequence <=
              static_cast<std::uint64_t>(std::numeric_limits<LONG64>::max()) &&
          std::isfinite(p.x) && std::isfinite(p.y) &&
@@ -152,6 +154,7 @@ SharedHeadPoseWriter::SharedHeadPoseWriter() {
   InterlockedExchange64(&data.sequence, 0);
   InterlockedExchange64(&data.published_tick_ms, 0);
   data.recenter_generation = 0;
+  data.source = static_cast<LONG>(InputSource::synthetic);
   data.render_vertical_fov = 0.0F;
   data.render_aspect_ratio = 0.0F;
   data.render_width = 0;
@@ -223,6 +226,7 @@ bool SharedHeadPoseWriter::publish(const SharedHeadPoseSample& sample) {
   data.floor_eye_height_metres = sample.floor_eye_height_metres;
   data.recenter_generation =
       static_cast<LONG>(sample.recenter_generation);
+  data.source = static_cast<LONG>(sample.source);
   InterlockedExchange64(&data.sequence,
                         static_cast<LONG64>(sample.sequence));
   InterlockedExchange64(&data.published_tick_ms,
@@ -334,6 +338,7 @@ bool SharedHeadPoseReader::read(SharedHeadPoseSample& sample,
         static_cast<std::uint64_t>(data.writer_generation);
     candidate.recenter_generation =
         static_cast<std::uint32_t>(data.recenter_generation);
+    candidate.source = static_cast<InputSource>(data.source);
     const auto published_tick_ms =
         static_cast<std::uint64_t>(data.published_tick_ms);
     candidate.pose.position =

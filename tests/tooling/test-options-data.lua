@@ -266,7 +266,6 @@ local justified = {
     vr_virtual_stock = "vr_two_hand_support: two_hand_support.lua:235, behind is_enabled()",
     vr_wrist_display_scale = "vr_wrist_display: wrist_display.lua:143",
     vr_haptics_strength = "vr_haptics_mode: nothing vibrates when the mode is off",
-    keyboard_mouse_recenter_keybind = "keyboard_mouse_mode",
     keyboard_mouse_disable_controllers = "keyboard_mouse_mode",
     keyboard_mouse_horizontal_only = "keyboard_mouse_mode",
     keyboard_mouse_deadzone = "keyboard_mouse_mode",

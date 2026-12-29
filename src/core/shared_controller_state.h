@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/input_source.h"
 #include "core/xr_math.h"
 
 #include <cstdint>
@@ -7,7 +8,7 @@
 namespace darktidevr::core {
 
 inline constexpr wchar_t kSharedControllerStateName[] =
-    L"Local\\DarktideVR-controller-state-v3";
+    L"Local\\DarktideVR-controller-state-v4";
 
 enum ControllerTrackingFlags : std::uint32_t {
   controller_orientation_valid = 1U << 0U,
@@ -45,6 +46,7 @@ struct ControllerHandState {
 struct SharedControllerState {
   std::uint64_t sequence{};
   std::uint64_t timestamp_ns{};
+  InputSource source{InputSource::synthetic};
   ControllerHandState hands[2]{};
   // Transport-owned writer generation. Readers use it to distinguish an XR
   // restart even when its first sequence equals the last old sequence.

@@ -74,6 +74,18 @@ function ArmLength.t_pose_problems(t_pose, eye_height)
     return problems
 end
 
+-- Whether the left hand is not to the left of the right one, seen from a head
+-- facing yaw (radians anticlockwise from the sample's forward axis; 0 is the
+-- recentred frame itself). Arms out or at the sides are never crossed, so this
+-- means the reference does not face where the player does, or the controllers
+-- are in the wrong hands. A sample missing a hand is not crossed. Pure.
+function ArmLength.hands_crossed(pose, yaw)
+    if type(pose) ~= "table" or not point(pose.left) or not point(pose.right) then return false end
+    yaw = finite(yaw) and yaw or 0
+    return (pose.right[1] - pose.left[1]) * math.cos(yaw) +
+        (pose.right[2] - pose.left[2]) * math.sin(yaw) <= 0
+end
+
 -- Shoulder joint to wrist for a grip span and the player's shoulder joint
 -- width (metres; see ArmLength.shoulder_width), aimed short. nil when
 -- unusable. Pure.

@@ -132,8 +132,10 @@ function Get-LeaString([byte[]] $Bytes, $Sections, [long] $Raw) {
 }
 
 function Find-Build([byte[]] $Bytes, [string] $Sha256) {
-    $conditions = @{ 376 = 'bones_buffer.last_frame_accessed != frame'
-                     396 = 'last_bones_buffer.last_frame_accessed != frame' }
+    # The assertions' source lines: 376 and 396 up to 1.13.2, 393 and 413 in 1.14.0.
+    $current = 'bones_buffer.last_frame_accessed != frame'
+    $last = 'last_bones_buffer.last_frame_accessed != frame'
+    $conditions = @{ 376 = $current; 396 = $last; 393 = $current; 413 = $last }
     try { $sections = @(Get-PeSections $Bytes) } catch { return $null }
     # Latin-1 maps every byte to one character, so a regex index is a file offset.
     $text = [Text.Encoding]::GetEncoding(28591).GetString($Bytes)
@@ -146,11 +148,11 @@ function Find-Build([byte[]] $Bytes, [string] $Sha256) {
         if (-not $conditions.ContainsKey($line)) { continue }
         if ((Get-LeaString $Bytes $sections ($site + 2)) -ne 'Bad Skinner!') { continue }
         if ((Get-LeaString $Bytes $sections ($site + 14)) -ne $conditions[$line]) { continue }
-        if ($found.ContainsKey($line)) { return $null }
-        $found[$line] = $site
+        if ($found.ContainsKey($conditions[$line])) { return $null }
+        $found[$conditions[$line]] = $site
     }
     if ($found.Count -ne 2) { return $null }
-    $offsets = @($found[376], $found[396])
+    $offsets = @($found[$current], $found[$last])
     $values = @($offsets | ForEach-Object { $Bytes[$_] })
     if (@($values | Where-Object { $_ -eq $originalByte }).Count -eq 2) {
         $original = $Sha256

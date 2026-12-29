@@ -20,7 +20,16 @@ try {
     Set-Content -LiteralPath $path -Value consumed
     Clear-PsykhaniumLaunchRequest $range2
     if (Test-Path -LiteralPath $path) { throw 'Consumed request was resurrected.' }
-    Write-Output 'psykhanium_request=pass stale hub range ownership cleanup'
+    $direct = Set-PsykhaniumLaunchRequest -GameRoot $fixture -Action enter_direct
+    $lines = @(Get-Content -LiteralPath $path)
+    if ($lines[0] -cne 'enter_direct') { throw 'The first line must be the action.' }
+    if ($lines[2] -notmatch '^armed_utc=(\d+)$' -or
+        [math]::Abs([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$Matches[1]) -gt 60) {
+        throw 'The request must carry its launch time in UTC seconds.'
+    }
+    Clear-PsykhaniumLaunchRequest $direct
+    if (Test-Path -LiteralPath $path) { throw 'Direct request survived its launch.' }
+    Write-Output 'psykhanium_request=pass stale hub range direct ownership cleanup'
 } finally {
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     Remove-Item -LiteralPath $directory

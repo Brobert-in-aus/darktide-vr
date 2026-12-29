@@ -95,10 +95,15 @@ local function new(options)
             if state.capture then resource.render_target = state.capture end
             if resource.render_target_material and resource.gui then
                 release(api.Gui.destroy_material, resource.gui, resource.render_target_material)
+                -- 1.14 destroys the material it still finds here.
+                resource.render_target_material = nil
             end
-            release(api.UIRenderer.destroy, resource, state.render_world)
+            -- 1.14 hands the target back to its caller; 1.13 destroys it.
+            local ok, target = pcall(api.UIRenderer.destroy, resource, state.render_world)
+            if ok and target then release(api.Renderer.destroy_resource, target) end
         end
-        if state.queue then release(api.UIRenderer.destroy, state.queue, state.render_world) end
+        -- true: 1.14 frees a renderer's GUIs only when asked to.
+        if state.queue then release(api.UIRenderer.destroy, state.queue, state.render_world, true) end
         if state.render_world and state.viewport_name then
             release(api.ScriptWorld.destroy_viewport, state.render_world, state.viewport_name)
         end

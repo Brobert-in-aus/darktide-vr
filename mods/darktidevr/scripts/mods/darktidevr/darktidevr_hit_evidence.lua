@@ -35,7 +35,9 @@ function Evidence.install(mod,presentation)
         row.calls=row.calls+1
         instance.total=instance.total+1
         local count=row.calls
-        local endpoint=result[1]
+        -- 1.14 returns the closest hit's distance ahead of the older results.
+        local offset=type(result[1])=='number' and 1 or 0
+        local endpoint,minion=result[1+offset],result[5+offset]
         local distance=endpoint and math.sqrt(Vector3.length_squared(endpoint-position)) or -1
         if count>DETAIL_SHOTS then
             -- Whether the sweep ran, and what it came back with. The first
@@ -55,13 +57,13 @@ function Evidence.install(mod,presentation)
                 local first_actor=first and (first.actor or first[4])
                 local first_unit=first_actor and Actor.unit(first_actor)
                 mod:info('DARKTIDEVR_HIT_EVIDENCE weapon=%s sweeps=%d since_last=%d distance=%.4f minion=%s hit_count=%d first_self=%s',
-                    name,count,since,distance,tostring(result[5]),hits and #hits or 0,
+                    name,count,since,distance,tostring(minion),hits and #hits or 0,
                     tostring(first_unit==attacker))
             end
             return
         end
         mod:info('DARKTIDEVR_HIT_EVIDENCE weapon=%s shot=%d endpoint=%s distance=%.4f minion=%s hit_count=%d origin=%s direction=%s',
-            name,count,vector(endpoint),distance,tostring(result[5]),hits and #hits or 0,vector(position),vector(direction))
+            name,count,vector(endpoint),distance,tostring(minion),hits and #hits or 0,vector(position),vector(direction))
         for i=1,math.min(hits and #hits or 0,8) do
             local hit=hits[i]
             local actor=hit.actor or hit[4]

@@ -148,7 +148,7 @@ function Capture:destroy()
     end
     if self.renderer then
         -- Stock destroy owns both GUIs for a normal viewport renderer.
-        release(api.UIRenderer.destroy,self.renderer,self.world)
+        release(api.UIRenderer.destroy,self.renderer,self.world,true)
     else
         if self.gui_retained then release(api.World.destroy_gui,self.world,self.gui_retained) end
         if self.gui then release(api.World.destroy_gui,self.world,self.gui) end

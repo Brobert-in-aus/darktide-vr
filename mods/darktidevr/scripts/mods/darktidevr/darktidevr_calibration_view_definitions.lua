@@ -6,12 +6,12 @@ local UIWorkspaceSettings = require("scripts/settings/ui/ui_workspace_settings")
 local screen = table.clone(UIWorkspaceSettings.screen)
 screen.position[3] = 120
 
-local function button_node(y)
+local function button_node(y, height)
     return {
         parent = "panel",
         horizontal_alignment = "left",
         vertical_alignment = "top",
-        size = { 520, 54 },
+        size = { 520, height or 54 },
         position = { 100, y, 4 },
     }
 end
@@ -46,13 +46,14 @@ local scenegraph_definition = {
         size = { 1240, 90 },
         position = { 0, 285, 3 },
     },
-    standing_bilateral = button_node(395),
-    seated_bilateral = button_node(460),
-    standing_left = button_node(525),
-    standing_right = button_node(590),
-    capture = button_node(675),
-    retry = button_node(740),
-    back = button_node(805),
+    standing_bilateral = button_node(385),
+    seated_bilateral = button_node(443),
+    standing_left = button_node(501),
+    standing_right = button_node(559),
+    recenter = button_node(625),
+    capture = button_node(683, 40),
+    retry = button_node(729),
+    back = button_node(791),
     pose_preview = {
         parent = "panel",
         horizontal_alignment = "right",
@@ -177,7 +178,7 @@ local widget_definitions = {
     }, "panel"),
     title = text_widget("title", "DARKTIDE VR CALIBRATION", title_style),
     instruction = text_widget("instruction",
-        "Choose a calibration mode. Measurements are kept in physical source space and retargeted separately for each operative.",
+        "Face this panel, then choose how you play.",
         body_style),
     status = text_widget("status", "Waiting for a mode selection.", body_style),
     standing_bilateral = button_widget(
@@ -188,8 +189,9 @@ local widget_definitions = {
         "standing_left", "STANDING - LEFT ARM ONLY"),
     standing_right = button_widget(
         "standing_right", "STANDING - RIGHT ARM ONLY"),
+    recenter = button_widget("recenter", "RECENTER VIEW"),
     capture = text_widget("capture",
-        "POSE CAPTURE USES THE CONTROLLER TRIGGER(S)", body_style),
+        "PULL THE TRIGGERS TO CAPTURE A POSE", body_style),
     retry = button_widget("retry", "RETRY CURRENT STEP"),
     back = button_widget("back", "DONE"),
     target_head = pose_marker_widget(

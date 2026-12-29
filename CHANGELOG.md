@@ -4,6 +4,47 @@ All notable user-facing changes to Darktide VR. Versions follow
 `major.minor.patch` with a pre-release suffix while the mod is in alpha; the
 runtime package records the exact source revision alongside the version.
 
+## Unreleased
+
+### Added
+
+- **Recentre the view with controllers**: hold both thumbstick clicks for one
+  second without pushing the sticks, in menus, in the calibration and in play.
+  The "Recentre view" key (Z) now works with controllers too, and moved to
+  Movement and turning. Your character keeps facing the same way.
+- The calibration has a "Recenter view" button.
+- **Faster server check** (Hub and missions): shortens the wait before the hub
+  loads when a server region does not answer. For now it is on only in
+  automatic test runs; set it to Always to use it in normal play.
+- Automatic test runs can go from character select straight into the
+  Psykhanium shooting range, and pass the title screen by themselves. Normal
+  play is unchanged: a request counts only when it was made before the start.
+
+### Fixed
+
+- The mod starts and shows both eyes on game version 1.14.0. The patch tool
+  recognises its executable, and hand aim, the HUD and the markers follow the
+  game files that changed.
+- The rectangular light tiles on 1.14 are gone. The mod now widens the light
+  area only while its own correction reaches both eyes; on 1.14 it does not,
+  so lights may differ at the edges of the view.
+- The headset no longer stays empty when an OpenXR layer such as OpenXR
+  Toolkit needs the Windows version of `d3d12.dll`.
+- Closing the game before sign-in no longer crashes.
+- Playing without Frame Generation no longer squeezes the lighting into the
+  left half of each eye. The mod widened the game's window image for
+  generated frames even when the game had no use for it; it now does so only
+  when the game can take it, and shows normal stereo otherwise. After you
+  change Frame Generation, restart the game.
+- An NVIDIA driver the mod does not know no longer stops it from loading when
+  generated stereo is turned off.
+- The view no longer starts turned away when the headset was not worn while
+  the game started: it recentres when you put the headset on, and again when
+  you put it back on after it went to sleep.
+- The calibration recentres before it measures your arms, says plainly which
+  hand goes where, and no longer saves a result with the hands on the wrong
+  sides. If your hands were on the wrong sides before, calibrate again.
+
 ## 0.3.0-alpha.3 (26 November 2026)
 
 Since 0.3.0-alpha.2. A hotfix for the game's 23 October update, which
