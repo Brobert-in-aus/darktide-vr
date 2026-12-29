@@ -22,6 +22,15 @@ runtime package records the exact source revision alongside the version.
 
 ### Fixed
 
+- The mod starts and shows both eyes on game version 1.14.0. The patch tool
+  recognises its executable, and hand aim, the HUD and the markers follow the
+  game files that changed.
+- The rectangular light tiles on 1.14 are gone. The mod now widens the light
+  area only while its own correction reaches both eyes; on 1.14 it does not,
+  so lights may differ at the edges of the view.
+- The headset no longer stays empty when an OpenXR layer such as OpenXR
+  Toolkit needs the Windows version of `d3d12.dll`.
+- Closing the game before sign-in no longer crashes.
 - Playing without Frame Generation no longer squeezes the lighting into the
   left half of each eye. The mod widened the game's window image for
   generated frames even when the game had no use for it; it now does so only
