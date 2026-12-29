@@ -136,8 +136,7 @@ Any Lua change also needs `lua_source_compile`, `lua_source_invariants`,
 
 - **Game build.** The patch tool changes two bytes of `Darktide.exe`, finding
   the sites by code pattern plus assertion line numbers
-  (`tools/stereo/set-skinner-assert-patch.ps1:135`; the 1.14.0 lines are on our
-  fork only). The DLL finds one upload-flush function by a 34-byte signature
+  (`tools/stereo/set-skinner-assert-patch.ps1:135`). The DLL finds one upload-flush function by a 34-byte signature
   (`src/producer/native_capture.cpp:14008`).
 - **Game scripts.** An update renames Lua files, classes and methods the mod
   requires or hooks; an error in the main chunk stops everything after it, the
